@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.42 — 2026-12-29
+
+**Security update: please install it on all your devices.** This version has security fixes. We'll publish the details once the update is available for every app.
+
 ### New
 
 - **Shake in Nearby.** Press *Shake to find* in Nearby at the same moment as someone else: people who shook at the same time are marked and come first in the list. Thanks to @rickyzhang555 (#72).
@@ -11,6 +15,11 @@
 - **A new device gets your whole chat history.** Messages written on a phone you lost and removed, or on a contact's removed device, no longer go missing on a device you link later. The same goes for messages more than a year old (veasna-core #107).
 - **Your devices stay accepted after their first year.** A device's security certificate lasts a year. The app now renews it by itself, also when the device was off for long (veasna-core #105).
 - **No emoji in your own name.** If the name you type has emoji, the app says so and keeps what you typed. Letters of every language, digits, ™ and © are fine. A name that already has emoji stays until you change it, and your contacts' names are shown as they are.
+
+### Contributors
+
+- @inmean
+- @rickyzhang555
 
 ## 0.0.36 — 2026-12-25
 
