@@ -171,19 +171,6 @@ pub async fn video_send(state: State<'_, App>, jobs: State<'_, Jobs>, video: Vid
     let len = j.out.metadata().map_err(|_| "The prepared video can't be read.".to_string())?.len();
     let node = state.node().await?;
     let (n2, path) = (node.clone(), j.out_path.clone());
-    let sealed = tauri::async_runtime::spawn_blocking(move || {
-        let mut f = File::open(&path).map_err(|_| "The prepared video can't be read.".to_string())?;
-        veasna_core::files::seal_file(
-            &mut f,
-            len,
-            |sha, data| n2.core().store_own_blob(sha, data, now()),
-            |_, _| {},
-        )
-        .map_err(plain)
-    })
-    .await
-    .map_err(|_| "The prepared video can't be read.".to_string())??;
-    drop(j);
     let thumb = made.frame_b64.as_deref().and_then(|b| {
         use base64::Engine;
         base64::engine::general_purpose::STANDARD.decode(b).ok()
@@ -195,13 +182,28 @@ pub async fn video_send(state: State<'_, App>, jobs: State<'_, Jobs>, video: Vid
         thumb: thumb.as_deref().and_then(preview::thumb_of_bytes),
     };
     let name = name_for(&made.file_name);
-    let meta = FileMeta {
-        caption: made.caption.as_deref(),
-        reply_to: made.reply_to,
-        preview,
-        ..FileMeta::named(&name, "video/mp4")
-    };
-    let m = node.core().send_sealed_media(&to, sealed, meta, now()).map_err(plain)?;
+    let m = tauri::async_runtime::spawn_blocking(move || {
+        let mut f = File::open(&path).map_err(|_| "The prepared video can't be read.".to_string())?;
+        let meta = FileMeta {
+            caption: made.caption.as_deref(),
+            reply_to: made.reply_to,
+            preview,
+            ..FileMeta::named(&name, "video/mp4")
+        };
+        veasna_core::send_file_from(
+            || n2.core(),
+            &mut f,
+            len,
+            now(),
+            |_, _| {},
+            || false,
+            |core, sealed| core.send_sealed_media(&to, sealed, meta, now()),
+        )
+        .map_err(plain)
+    })
+    .await
+    .map_err(|_| "The prepared video can't be read.".to_string())??;
+    drop(j);
     node.kick();
     Ok(m)
 }

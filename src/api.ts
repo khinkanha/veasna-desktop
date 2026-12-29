@@ -101,8 +101,13 @@ export interface FilePreview {
 }
 
 export interface SearchHit {
+  /** The contact, or the group's uid. */
   root_hex: string;
+  /** The contact's name or the group's title. */
   name: string;
+  group: boolean;
+  /** In a group: who wrote it. Empty when the name isn't known, and for our own messages. */
+  sender: string;
   message: Message;
 }
 
@@ -134,6 +139,15 @@ export interface Message {
   album_id?: number;
   /** A sticker message (PROTOCOL §5.6); `text` is its emoji, shown until the file is here. */
   sticker?: Sticker | null;
+}
+
+/** A part of a chat: oldest first, without a gap, albums always whole. */
+export interface MessagePage {
+  messages: Message[];
+  /** The messages these ones answer that aren't among them. */
+  quoted: Message[];
+  more_before: boolean;
+  more_after: boolean;
 }
 
 /** A sticker reference (PROTOCOL §5.6): one file in a pack, named by its SHA-256. */
@@ -653,7 +667,9 @@ export const api = {
   unblockContact: (rootHex: string) => invoke<void>("unblock_contact", { rootHex }),
   /** Messages with these words, in every chat, newest first. */
   search: (query: string) => invoke<SearchHit[]>("search", { query }),
-  messages: (rootHex: string, limit = 200) => invoke<Message[]>("messages", { rootHex, limit }),
+  /** The messages around `at`, or the newest `before`; null when `at` isn't on this computer. */
+  messagesAt: (rootHex: string, at: number | null, before: number, after: number) =>
+    invoke<MessagePage | null>("messages_at", { rootHex, at, before, after }),
   sendText: (rootHex: string, text: string, replyTo: number | null) =>
     invoke<Message>("send_text", { rootHex, text, replyTo }),
   editText: (rootHex: string, envId: string, text: string) => invoke<void>("edit_text", { rootHex, envId, text }),
@@ -750,7 +766,7 @@ export const api = {
   /** Call when a contact's voice message starts playing. */
   markPlayed: (rootHex: string, messageId: number) => invoke<void>("mark_played", { rootHex, messageId }),
   /** Call while the chat is on screen and the window visible. */
-  markRead: (rootHex: string) => invoke<void>("mark_read", { rootHex }),
+  markRead: (rootHex: string, messageId: number) => invoke<void>("mark_read", { rootHex, messageId }),
   groups: () => invoke<Group[]>("groups"),
   createGroup: (title: string, members: string[]) => invoke<Group>("create_group", { title, members }),
   /** Renames a group and/or sets who is in it (null leaves that part as it is). */

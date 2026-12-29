@@ -8,7 +8,7 @@ import type { Contact, Message } from "../api";
 
 const { api, drafts } = vi.hoisted(() => ({
   api: {
-    messages: vi.fn(),
+    messagesAt: vi.fn(),
     pinnedMessages: vi.fn(async () => []),
     wallpaper: vi.fn(async () => null),
     contactStatuses: vi.fn(async () => []),
@@ -37,11 +37,13 @@ const contact = (root_hex: string, state = "approved") =>
 const message = (id: number, text: string) =>
   ({ id, env_id: `e${id}`, text, outgoing: false, sender_hex: "aa", hlc_ms: id * 1000, reactions: [] }) as unknown as Message;
 
+const page = (...messages: Message[]) => ({ messages, quoted: [], more_before: false, more_after: false });
+
 const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top }) as DOMRect;
 const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)));
 
 beforeEach(() => {
-  api.messages.mockResolvedValue([message(1, "one"), message(2, "two")]);
+  api.messagesAt.mockResolvedValue(page(message(1, "one"), message(2, "two")));
   // Without a layout: a list of 1000 with 200 in view, and rows that are in view.
   vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
@@ -78,7 +80,7 @@ test("a message that arrives leaves the reply, the text, the files and the place
   list.scrollTop = 300;
   fireEvent.scroll(list);
 
-  api.messages.mockResolvedValue([message(1, "one"), message(2, "two"), message(3, "three")]);
+  api.messagesAt.mockResolvedValue(page(message(1, "one"), message(2, "two"), message(3, "three")));
   nextTick();
   setWho(contact("aa"));
   await screen.findByText("three");
@@ -105,4 +107,20 @@ test("the online line starts when a request is accepted, and isn't asked again b
   setWho(contact("aa"));
   await frame();
   expect(api.contactStatuses).toHaveBeenCalledTimes(1);
+});
+
+test("a request that is accepted marks the messages that are here as read, once", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  api.markRead.mockClear();
+  const { setWho } = openChat(contact("aa", "requested_in"));
+  await waitFor(() => expect(api.messagesAt).toHaveBeenCalled());
+  await frame();
+  await frame();
+  expect(api.markRead).not.toHaveBeenCalled();
+  setWho(contact("aa"));
+  await waitFor(() => expect(api.markRead).toHaveBeenCalledWith("aa", 2));
+  setWho(contact("aa"));
+  await frame();
+  await frame();
+  expect(api.markRead).toHaveBeenCalledTimes(1);
 });

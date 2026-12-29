@@ -4,10 +4,15 @@
 
 ### New
 
+- **All your older messages.** Scroll up and older messages load by themselves, back to the start of the chat. What you're reading stays in its place, and *Newest messages* takes you back down.
+- **Go to any quoted or pinned message.** A press goes there, however old the message is, and you can read on from there in both directions.
+- **Search finds messages in groups too**, with the group and who wrote it. A press on a message opens the chat right there, and you can read on from it in both directions.
 - **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
 
 ### Improved
 
+- **Read when you've seen it.** A chat counts as read when its newest message is on your screen, not while you're looking at older ones.
+- **A file that couldn't be sent takes no space.** What the app had already prepared of it is removed.
 - **Tidier chat list, quotes and pinned messages.** They show the words of a message without its marks, and *Hidden text* instead of a spoiler.
 - **Clearer spoilers and code blocks.** A screen reader and the mouse pointer tell you that text is hidden and how to show it. A code block names its language or its length, and says when the code is copied. A link in a spoiler has no preview card, which would give it away.
 - **What you type stays.** Text you haven't sent is still there when you come back to a chat, also after the app was closed. It stays on this device, encrypted with your messages.
