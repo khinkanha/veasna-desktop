@@ -1334,10 +1334,10 @@ const MAX_VOICE: u64 = 64 * 1024 * 1024;
 /// Longest clipboard-pasted file held in memory to send.
 const MAX_PASTE: u64 = 64 * 1024 * 1024;
 
-/// What `send_files` has made of one file: a photo it drew again, or the file as it is.
+/// What `send_files` has made of one file: a photo it drew again, or a message with the file as it is.
 enum Ready {
     Photo(photos::Photo),
-    File(veasna_core::files::SealedFile),
+    Sent(Box<Message>),
 }
 
 /// Sends a file the person picked in the open dialog, with optional caption and reply target.
@@ -1361,13 +1361,19 @@ async fn send_file(
     let mime = mime_of(&name);
     let node = state.node().await?;
     let n2 = node.clone();
-    let sealed = tauri::async_runtime::spawn_blocking(move || {
+    let m = tauri::async_runtime::spawn_blocking(move || {
         let mut f = std::fs::File::open(&path).map_err(|_| "That file can't be opened.".to_string())?;
-        veasna_core::files::seal_file(
+        veasna_core::send_file_from(
+            || n2.core(),
             &mut f,
             meta.len(),
-            |sha, data| n2.core().store_own_blob(sha, data, now()),
+            now(),
             |_, _| {},
+            || false,
+            |core, sealed| {
+                let caption = caption.as_deref();
+                core.send_sealed_file_with_caption(&root, sealed, &name, mime, caption, reply_to, now())
+            },
         )
         .map_err(|e| match e {
             veasna_core::Error::Invalid(w) if w.contains("read") => "That file can't be read.".to_string(),
@@ -1376,10 +1382,6 @@ async fn send_file(
     })
     .await
     .map_err(|_| "That file can't be read.".to_string())??;
-    let m = node
-        .core()
-        .send_sealed_file_with_caption(&root, sealed, &name, mime, caption.as_deref(), reply_to, now())
-        .map_err(plain)?;
     node.kick();
     Ok(m)
 }
@@ -1418,23 +1420,30 @@ async fn send_files(
     let mut sent = Vec::with_capacity(items.len());
     let base_ms = now();
     for (i, (path, len, name, mime)) in items.into_iter().enumerate() {
-        let cap = if i == 0 { caption.as_deref() } else { None };
+        let cap = if i == 0 { caption.clone() } else { None };
+        let at_ms = base_ms + i as i64;
         let rep = if i == 0 { reply_to } else { None };
         tracing::debug!("send_files[{i}]: {name} ({len} bytes, {mime})");
         // A photo goes as a smaller copy without its tags, unless the person asked for the file.
         let keep_file = as_file.get(i).copied().unwrap_or(false);
-        let n2 = node.clone();
+        let (n2, cap2, name2) = (node.clone(), cap.clone(), name.clone());
         let ready = tauri::async_runtime::spawn_blocking(move || {
             if let Some(photo) = photos::from_file(&path, len, mime, keep_file) {
                 return Ok::<_, String>(Ready::Photo(photo));
             }
             let mut f =
                 std::fs::File::open(&path).map_err(|_| "One of those files can't be opened.".to_string())?;
-            let sealed = veasna_core::files::seal_file(
+            let sent = veasna_core::send_file_from(
+                || n2.core(),
                 &mut f,
                 len,
-                |sha, data| n2.core().store_own_blob(sha, data, now()),
+                now(),
                 |_, _| {},
+                || false,
+                |core, sealed| {
+                    let cap = cap2.as_deref();
+                    core.send_sealed_file_with_caption(&to, sealed, &name2, mime, cap, rep, at_ms)
+                },
             )
             .map_err(|e| match e {
                 veasna_core::Error::Invalid(w) if w.contains("read") => {
@@ -1442,7 +1451,7 @@ async fn send_files(
                 }
                 e => plain(e),
             })?;
-            Ok(Ready::File(sealed))
+            Ok(Ready::Sent(Box::new(sent)))
         })
         .await
         .map_err(|_| "One of those files can't be read.".to_string())??;
@@ -1458,22 +1467,14 @@ async fn send_files(
             Ready::Photo(photo) => {
                 let name = photos::name_for(&name, &photo);
                 let meta = FileMeta {
-                    caption: cap,
+                    caption: cap.as_deref(),
                     reply_to: rep,
                     preview: photo.preview(),
                     ..FileMeta::named(&name, photo.mime)
                 };
-                node.core().send_media(&to, &photo.bytes, meta, base_ms + i as i64)
+                node.core().send_media(&to, &photo.bytes, meta, at_ms)
             }
-            Ready::File(sealed) => node.core().send_sealed_file_with_caption(
-                &to,
-                sealed,
-                &name,
-                mime,
-                cap,
-                rep,
-                base_ms + i as i64,
-            ),
+            Ready::Sent(m) => Ok(*m),
         };
         let due_n = node.core().due(now()).map(|d| d.len());
         tracing::debug!(

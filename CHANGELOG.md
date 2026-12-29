@@ -12,6 +12,7 @@
 ### Improved
 
 - **Read when you've seen it.** A chat counts as read when its newest message is on your screen, not while you're looking at older ones.
+- **A file that couldn't be sent takes no space.** What the app had already prepared of it is removed.
 - **Tidier chat list, quotes and pinned messages.** They show the words of a message without its marks, and *Hidden text* instead of a spoiler.
 - **Clearer spoilers and code blocks.** A screen reader and the mouse pointer tell you that text is hidden and how to show it. A code block names its language or its length, and says when the code is copied. A link in a spoiler has no preview card, which would give it away.
 - **What you type stays.** Text you haven't sent is still there when you come back to a chat, also after the app was closed. It stays on this device, encrypted with your messages.
