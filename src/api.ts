@@ -437,6 +437,17 @@ export interface OwnDevice {
   kind: "android" | "ios" | "computer" | "";
   /** When this computer last heard from it; 0 if never. */
   seen_ms: number;
+  /** It gets the account's groups and their older messages from this computer. */
+  groups: boolean;
+}
+
+/** An own device that gets no older group messages from this computer until the person says yes. */
+export interface WaitingDevice {
+  id: string;
+  /** The person said "Not now" here. */
+  not_now: boolean;
+  /** The engine has asked about it here (`groups_ask`). */
+  asked: boolean;
 }
 
 /** The 4 emoji both devices show while linking, and their names for screen readers. */
@@ -480,6 +491,12 @@ export interface CoreEvent {
     | "removed"
     | "group"
     | "group_invite"
+    /** Own devices and groups (PROTOCOL §7.2.3): there is a question; read `devicesWaitingForGroups`. */
+    | "groups_ask"
+    /** The device in `contact_hex` no longer waits: take the question about it away. */
+    | "groups_answered"
+    /** Read `groupsWait` again. */
+    | "groups_wait"
     | "paired"
     | "pair_failed";
   contact_hex: string;
@@ -651,6 +668,16 @@ export const api = {
   ownDevices: () => invoke<OwnDevice[]>("own_devices"),
   /** Removes another device; returns the groups where only an admin can change the key. */
   removeDevice: (id: string) => invoke<string[]>("remove_device", { id }),
+  /** Own devices that wait for older group messages, the newest first. */
+  devicesWaitingForGroups: () => invoke<WaitingDevice[]>("devices_waiting_for_groups"),
+  approveDevicesForGroups: (ids: string[]) => invoke<void>("approve_devices_for_groups", { ids }),
+  /** Don't ask about these again on this computer. They can still be approved. */
+  devicesNotNow: (ids: string[]) => invoke<void>("devices_not_now", { ids }),
+  /** This computer's older group messages wait for a tap on another device. */
+  groupsWait: () => invoke<boolean>("groups_wait"),
+  /** The devices of the account still have to be looked through once, after the update. */
+  devicesCheckDue: () => invoke<boolean>("devices_check_due"),
+  devicesChecked: () => invoke<void>("devices_checked"),
   /** Joins the code a new device shows; returns who asks and the check. */
   linkJoin: (code: string) => invoke<LinkAsk>("link_join", { code }),
   linkApprove: () => invoke<void>("link_approve"),

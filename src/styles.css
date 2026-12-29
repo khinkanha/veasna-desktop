@@ -695,6 +695,47 @@ input.code-input {
   min-height: 32px;
 }
 
+/* In the list of chats, so that it scrolls with them and never covers them. */
+.device-card {
+  margin: var(--space);
+  border-color: var(--text-2);
+}
+
+.device-card h2,
+.device-card li {
+  overflow-wrap: anywhere;
+}
+
+.device-card ul {
+  margin: 0 0 var(--space);
+  padding-left: 20px;
+  font-size: 0.92rem;
+}
+
+/* Buttons again, not lines of the list. */
+.list .device-card button {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 44px;
+  justify-content: center;
+  text-align: center;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.list .device-card button.primary {
+  border-color: var(--brand-strong);
+  background: var(--brand-strong);
+  color: var(--on-brand);
+}
+
+.groups-wait {
+  margin: 0;
+  padding: 8px 14px;
+}
+
 .try-card {
   border-left: 4px solid var(--brand-strong);
 }
@@ -1479,6 +1520,10 @@ label.check.pick:hover {
   justify-content: space-between;
   gap: 4px calc(var(--space) * 2);
   padding: calc(var(--space) * 1.5) calc(var(--space) * 2);
+}
+
+.device-groups {
+  flex-basis: 100%;
 }
 
 .device-list li .warning {

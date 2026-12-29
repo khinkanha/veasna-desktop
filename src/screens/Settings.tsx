@@ -7,7 +7,8 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Card } from "./Profile";
 import { DirectorySection, StandingSection } from "./Reputation";
 import { Backup } from "./Onboarding";
-import { DevicesSection } from "./Devices";
+import { DevicesSection, type DevicesAt } from "./Devices";
+import type { GroupsQuestion } from "../lib/groupsQuestion";
 import { BlockedSection } from "./Blocked";
 import { RelaysSection } from "./RelayAdmin";
 import { autoPreviews, setAutoPreviews } from "../lib/previews";
@@ -18,6 +19,8 @@ export function SettingsPage(props: {
   back: () => void;
   changed: () => void;
   openRelay: (relay: string) => void;
+  devicesAt?: DevicesAt;
+  question: GroupsQuestion;
 }) {
   const [settings, { refetch }] = createResource(api.getSettings);
   const [words, setWords] = createSignal<string[] | null>(null);
@@ -198,7 +201,7 @@ export function SettingsPage(props: {
                 </Show>
               </section>
 
-              <DevicesSection tick={props.tick} />
+              <DevicesSection tick={props.tick} at={props.devicesAt} question={props.question} />
 
               <BlockedSection tick={props.tick} />
 

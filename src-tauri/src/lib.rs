@@ -356,8 +356,13 @@ fn alert_text(name: &str, m: &Message, text: bool) -> (String, String) {
 /// the background, and keeps the unread count on the app icon. Never shows anything secret.
 async fn alert(app: &AppHandle, ev: &Event) {
     use tauri_plugin_notification::NotificationExt;
-    let watch =
-        matches!(ev, Event::MessageAdded { .. } | Event::ContactRequest { .. } | Event::MessagesRead { .. });
+    let watch = matches!(
+        ev,
+        Event::MessageAdded { .. }
+            | Event::ContactRequest { .. }
+            | Event::MessagesRead { .. }
+            | Event::GroupsRead { .. }
+    );
     if !watch {
         return;
     }
@@ -437,6 +442,12 @@ impl UiEvent {
             Event::GroupChanged { group_hex } => ("group", group_hex, 0),
             Event::GroupInvite { group_hex, .. } => ("group_invite", group_hex, 0),
             Event::RelayAdminLinked => ("relay_admin", String::new(), 0),
+            // Several groups at once: the window reads its list again.
+            Event::GroupsRead { .. } => ("refresh", String::new(), 0),
+            // The window reads which devices were asked about.
+            Event::GroupsAsk { .. } => ("groups_ask", String::new(), 0),
+            Event::GroupsAnswered { device_hex } => ("groups_answered", device_hex, 0),
+            Event::GroupsWait { .. } => ("groups_wait", String::new(), 0),
             Event::Duplicate
             | Event::Ignored
             | Event::RelaysChanged
@@ -639,6 +650,7 @@ async fn create_account(app: AppHandle, state: State<'_, App>, name: String) -> 
     let data = state.data_dir();
     let mut s = Settings::load(&data);
     s.backed_up = false;
+    s.devices_checked = true;
     s.save(&data)?;
     start(&app, &state, core).await?;
     Ok(words)
@@ -672,6 +684,7 @@ async fn restore_account(app: AppHandle, state: State<'_, App>, name: String, ph
     };
     let mut s = Settings::load(&data);
     s.backed_up = true;
+    s.devices_checked = true;
     s.save(&data)?;
     start(&app, &state, core).await
 }
@@ -1067,6 +1080,8 @@ struct DeviceView {
     kind: String,
     /// When this computer last heard from it; 0 if never.
     seen_ms: i64,
+    /// It gets groups and their older messages from this computer (PROTOCOL §7.2.3).
+    groups: bool,
 }
 
 /// The devices of this account.
@@ -1078,14 +1093,77 @@ async fn own_devices(state: State<'_, App>) -> Res<Vec<DeviceView>> {
     Ok(list
         .into_iter()
         .map(|d| DeviceView {
-            name: names.get(&d.device_hex).cloned().unwrap_or_default(),
+            name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
             id: d.device_hex,
             this: d.this,
             since_ms: d.issued_ms,
             kind: d.kind,
             seen_ms: d.seen_ms,
+            groups: d.groups,
         })
         .collect())
+}
+
+/// Another device of the account that waits for older group messages (PROTOCOL §7.2.3).
+#[derive(Serialize)]
+struct WaitingDevice {
+    id: String,
+    /// "Not now" was chosen here.
+    not_now: bool,
+    /// The question about it was asked here before.
+    asked: bool,
+}
+
+/// The devices that get no groups from this computer until the person says yes here.
+#[tauri::command]
+async fn devices_waiting_for_groups(state: State<'_, App>) -> Res<Vec<WaitingDevice>> {
+    let node = state.node().await?;
+    let list = node.core().waiting_for_groups(now()).map_err(plain)?;
+    Ok(list
+        .into_iter()
+        .map(|d| WaitingDevice { id: d.device_hex, not_now: d.not_now, asked: d.asked })
+        .collect())
+}
+
+/// Lets these devices have the account's groups and their older messages.
+#[tauri::command]
+async fn approve_devices_for_groups(state: State<'_, App>, ids: Vec<String>) -> Res<()> {
+    let node = state.node().await?;
+    let devices = ids.iter().map(|id| root_of(id)).collect::<Res<Vec<_>>>()?;
+    node.approve_for_groups(&devices).map_err(plain)?;
+    Ok(())
+}
+
+/// "Not now": this computer doesn't ask about these devices again.
+#[tauri::command]
+async fn devices_not_now(state: State<'_, App>, ids: Vec<String>) -> Res<()> {
+    let node = state.node().await?;
+    for id in &ids {
+        node.core().groups_not_now(&root_of(id)?).map_err(plain)?;
+    }
+    Ok(())
+}
+
+/// The older group messages of this computer wait for a tap on another device.
+#[tauri::command]
+async fn groups_wait(state: State<'_, App>) -> Res<bool> {
+    let node = state.node().await?;
+    let waits = node.core().groups_wait(now()).map_err(plain)?;
+    Ok(waits)
+}
+
+/// The account was here before the update, and the person hasn't looked through its devices yet.
+#[tauri::command]
+async fn devices_check_due(state: State<'_, App>) -> Res<bool> {
+    Ok(!Settings::load(&state.data_dir()).devices_checked)
+}
+
+#[tauri::command]
+async fn devices_checked(state: State<'_, App>) -> Res<()> {
+    let data = state.data_dir();
+    let mut s = Settings::load(&data);
+    s.devices_checked = true;
+    s.save(&data)
 }
 
 /// Removes another device of this account (PROTOCOL §4.7.1). Returns the titles of groups where
@@ -1247,6 +1325,7 @@ async fn finish_link(app: &AppHandle, linked: veasna_core::net::Linked) -> Res<(
     // The 24 words are already backed up on the other device's account.
     let mut s = Settings::load(&data);
     s.backed_up = true;
+    s.devices_checked = true;
     s.save(&data)?;
     start(app, &state, core).await
 }
@@ -2450,6 +2529,12 @@ pub fn run() {
             set_dir_profile,
             own_devices,
             remove_device,
+            devices_waiting_for_groups,
+            approve_devices_for_groups,
+            devices_not_now,
+            groups_wait,
+            devices_check_due,
+            devices_checked,
             link_join,
             link_approve,
             link_decline,
@@ -2663,5 +2748,13 @@ mod tests {
         assert!(UiEvent::of(Event::Ignored).is_none());
         let e = UiEvent::of(Event::MessageAdded { contact_hex: "ab".into(), message_id: 3 }).expect("event");
         assert_eq!((e.kind, e.id), ("message", 3));
+    }
+
+    #[test]
+    fn a_question_and_its_answer_reach_the_window() {
+        let e = UiEvent::of(Event::GroupsAsk { devices_hex: vec!["aa".into(), "bb".into()] }).expect("event");
+        assert_eq!((e.kind, e.contact_hex.as_str()), ("groups_ask", ""));
+        let e = UiEvent::of(Event::GroupsAnswered { device_hex: "aa".into() }).expect("event");
+        assert_eq!((e.kind, e.contact_hex.as_str()), ("groups_answered", "aa"));
     }
 }
