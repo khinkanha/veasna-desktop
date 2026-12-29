@@ -1,6 +1,7 @@
 // Forward a message: pick contacts, then send its text or file on to each of them.
 import { createSignal, For, onMount, Show } from "solid-js";
 import { api, errorText, type Contact, type Message } from "../api";
+import { cutText, oneLine } from "../lib/markdown";
 import { Avatar } from "../ui/Avatar";
 import { GroupIcon } from "../ui/GroupIcon";
 
@@ -19,8 +20,11 @@ export function Forward(props: { message: Message; contacts: Contact[]; close: (
       .filter((c) => c.name.toLowerCase().includes(filter().trim().toLowerCase()));
   const toggle = (root: string) =>
     setPicked((p) => (p.includes(root) ? p.filter((r) => r !== root) : [...p, root]));
-  const what = () =>
-    props.message.file ? `the file ${props.message.file.file_name}` : `“${props.message.text.slice(0, 60)}${props.message.text.length > 60 ? "…" : ""}”`;
+  const what = () => {
+    if (props.message.file) return `the file ${props.message.file.file_name}`;
+    const line = oneLine(props.message.text);
+    return `“${cutText(line, 60)}${line.length > 60 ? "…" : ""}”`;
+  };
 
   const send = async (e: Event) => {
     e.preventDefault();

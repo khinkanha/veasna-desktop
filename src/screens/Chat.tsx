@@ -9,6 +9,7 @@ import { albumLabel, albumOf, columns, rows } from "../lib/album";
 import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
 import { directNote, onItsWay } from "../lib/files";
+import { oneLine } from "../lib/markdown";
 import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
 import { Avatar } from "../ui/Avatar";
@@ -144,7 +145,7 @@ function snippetOf(m: Message): string {
   if (m.deleted) return "Message deleted";
   if (m.voice) return "Voice message";
   if (m.sticker) return `${m.text.trim()} Sticker`;
-  if (m.text.trim()) return m.text.trim().replace(/\s+/g, " ");
+  if (m.text.trim()) return oneLine(m.text);
   if (m.file) return m.file.file_name;
   return "";
 }
@@ -553,6 +554,7 @@ export function Chat(props: {
 
     if (items.length > 0 && !ed) {
       setSending(true);
+      // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
       void run(async () => {
         try {
           const caption = t.trim() || null;
@@ -592,6 +594,7 @@ export function Chat(props: {
     }
 
     if (!t.trim()) return;
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       if (ed) await api.editText(r, ed.env_id, t);
       else {
@@ -615,6 +618,7 @@ export function Chat(props: {
     const t = text();
     const same = singleEmoji(t) === s.emoji;
     setStickersOpen(false);
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       await api.sendSticker(r, s, reply);
       if (same) drafts.sent(r, t);

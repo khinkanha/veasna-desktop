@@ -1,4 +1,5 @@
 // Small pure helpers, tested in format.test.ts.
+import { cutText, oneLine } from "./markdown";
 
 /** "3.2 MB", "512 bytes". */
 export function humanSize(n: number): string {
@@ -55,7 +56,7 @@ export function preview(
   if (m.voice) return `${who}🎤 Voice message`;
   if (m.sticker) return `${who}${m.text.trim()} Sticker`;
   if (m.file) return `${who}📎 ${m.file.file_name}`;
-  return who + m.text.replace(/\s+/g, " ").slice(0, 80);
+  return who + cutText(oneLine(m.text), 80);
 }
 
 /** Two positions (1–24) to check on the backup screen, in order. */
