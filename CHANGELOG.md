@@ -4,6 +4,46 @@
 
 ### New
 
+- **All your older messages.** Scroll up and older messages load by themselves, back to the start of the chat. What you're reading stays in its place, and *Newest messages* takes you back down.
+- **Go to any quoted or pinned message.** A press goes there, however old the message is, and you can read on from there in both directions.
+- **Search finds messages in groups too**, with the group and who wrote it. A press on a message opens the chat right there, and you can read on from it in both directions.
+- **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
+- **Older group messages on a new device.** A device you link gets your groups with their older messages by itself. For one set up from your 24 words, Veasna Lite asks once on a device you already use: *Yes, give them*, *Not now* or *This isn't mine*. You can also do it later under *Your devices*, which now shows which devices get them. Contacts, 1:1 chats and new group messages come to such a device without the question. Both devices need this version.
+- **Look through your devices.** If your account is already on several devices, the app shows them once after this update, so you can see whether you know them all.
+
+### Improved
+
+- **Read when you've seen it.** A chat counts as read when its newest message is on your screen, not while you're looking at older ones.
+- **A file that couldn't be sent takes no space.** What the app had already prepared of it is removed.
+- **Tidier chat list, quotes and pinned messages.** They show the words of a message without its marks, and *Hidden text* instead of a spoiler.
+- **Clearer spoilers and code blocks.** A screen reader and the mouse pointer tell you that text is hidden and how to show it. A code block names its language or its length, and says when the code is copied. A link in a spoiler has no preview card, which would give it away.
+- **What you type stays.** Text you haven't sent is still there when you come back to a chat, also after the app was closed. It stays on this device, encrypted with your messages.
+- **No more jumping while you read.** A new message no longer pulls you away from older ones. The chat still follows new messages when you're at the end, and shows what you send.
+- **A message that arrives no longer clears a reply you started**, nor an edit, attached files or a voice message you're recording.
+
+## 0.0.42 — 2026-12-29
+
+**Security update: please install it on all your devices.** This version has security fixes. We'll publish the details once the update is available for every app.
+
+### New
+
+- **Shake in Nearby.** Press *Shake to find* in Nearby at the same moment as someone else: people who shook at the same time are marked and come first in the list. Thanks to @rickyzhang555 (#72).
+
+### Improved
+
+- **A new device gets your whole chat history.** Messages written on a phone you lost and removed, or on a contact's removed device, no longer go missing on a device you link later. The same goes for messages more than a year old (veasna-core #107).
+- **Your devices stay accepted after their first year.** A device's security certificate lasts a year. The app now renews it by itself, also when the device was off for long (veasna-core #105).
+- **No emoji in your own name.** If the name you type has emoji, the app says so and keeps what you typed. Letters of every language, digits, ™ and © are fine. A name that already has emoji stays until you change it, and your contacts' names are shown as they are.
+
+### Contributors
+
+- @inmean
+- @rickyzhang555
+
+## 0.0.36 — 2026-12-25
+
+### New
+
 - **Remove a lost device.** Settings → Your devices lists your devices; Remove stops your contacts, groups and other devices from writing to it. Veasna Lite closes on it when it is next online, says why, and offers to erase the account there. If someone may have used it unlocked, make a new account instead: a linked device holds your account's main secret (veasna-core #98).
 
 ### Improved
@@ -19,7 +59,7 @@
 - **GitHub links show the picture a project chose for itself** when the preview loads by itself. Until now only GitHub's own standard picture appeared.
 - **No crash when you quit while messages are still being saved.** Signing out or switching accounts now also stops the old account's background work (veasna-core #95).
 
-## 0.0.30
+## 0.0.30 — 2026-12-23
 
 ### New
 

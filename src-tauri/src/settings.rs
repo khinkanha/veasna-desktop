@@ -28,6 +28,10 @@ pub struct Settings {
     /// The name and emoji Nearby shows (empty: the account's first name, 👋).
     pub nearby_name: String,
     pub nearby_emoji: String,
+    /// The person looked through the account's devices once, or never has to: the account came to
+    /// this computer with a version that has this setting. It then asks about devices that come later;
+    /// set up from the 24 words, it doesn't ask about those that were there before it (PROTOCOL §7.2.3).
+    pub devices_checked: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +47,7 @@ impl Default for Settings {
             drop_folder: String::new(),
             nearby_name: String::new(),
             nearby_emoji: String::new(),
+            devices_checked: false,
         }
     }
 }

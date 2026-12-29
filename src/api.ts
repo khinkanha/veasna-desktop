@@ -1,6 +1,7 @@
 import type { ContactStatus } from "./lib/status";
 // The engine's commands (src-tauri/src/lib.rs). The window only renders what they return.
 import { invoke } from "@tauri-apps/api/core";
+import { Drafts } from "./lib/drafts";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PqStatus } from "./lib/pq";
 
@@ -54,6 +55,8 @@ export interface NearbyPerson {
   unread: number;
   they_offer_contact: boolean;
   i_offered_contact: boolean;
+  shake_at_ms?: number | null;
+  shake_match: boolean;
 }
 
 export interface NearbyState {
@@ -61,6 +64,7 @@ export interface NearbyState {
   name: string;
   emoji: string;
   visible_until_ms: number;
+  my_shake_at_ms?: number | null;
   people: NearbyPerson[];
   more_waiting: number;
 }
@@ -97,8 +101,13 @@ export interface FilePreview {
 }
 
 export interface SearchHit {
+  /** The contact, or the group's uid. */
   root_hex: string;
+  /** The contact's name or the group's title. */
   name: string;
+  group: boolean;
+  /** In a group: who wrote it. Empty when the name isn't known, and for our own messages. */
+  sender: string;
   message: Message;
 }
 
@@ -130,6 +139,15 @@ export interface Message {
   album_id?: number;
   /** A sticker message (PROTOCOL §5.6); `text` is its emoji, shown until the file is here. */
   sticker?: Sticker | null;
+}
+
+/** A part of a chat: oldest first, without a gap, albums always whole. */
+export interface MessagePage {
+  messages: Message[];
+  /** The messages these ones answer that aren't among them. */
+  quoted: Message[];
+  more_before: boolean;
+  more_after: boolean;
 }
 
 /** A sticker reference (PROTOCOL §5.6): one file in a pack, named by its SHA-256. */
@@ -419,6 +437,17 @@ export interface OwnDevice {
   kind: "android" | "ios" | "computer" | "";
   /** When this computer last heard from it; 0 if never. */
   seen_ms: number;
+  /** It gets the account's groups and their older messages from this computer. */
+  groups: boolean;
+}
+
+/** An own device that gets no older group messages from this computer until the person says yes. */
+export interface WaitingDevice {
+  id: string;
+  /** The person said "Not now" here. */
+  not_now: boolean;
+  /** The engine has asked about it here (`groups_ask`). */
+  asked: boolean;
 }
 
 /** The 4 emoji both devices show while linking, and their names for screen readers. */
@@ -462,6 +491,12 @@ export interface CoreEvent {
     | "removed"
     | "group"
     | "group_invite"
+    /** Own devices and groups (PROTOCOL §7.2.3): there is a question; read `devicesWaitingForGroups`. */
+    | "groups_ask"
+    /** The device in `contact_hex` no longer waits: take the question about it away. */
+    | "groups_answered"
+    /** Read `groupsWait` again. */
+    | "groups_wait"
     | "paired"
     | "pair_failed";
   contact_hex: string;
@@ -597,14 +632,20 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong.";
 }
 
+/** Text typed but not sent, by chat (lib/drafts.ts). */
+export const drafts = new Drafts({
+  read: (rootHex) => invoke<string>("draft", { rootHex }),
+  write: (rootHex, text) => invoke<void>("set_draft", { rootHex, text }),
+});
+
 export const api = {
   status: () => invoke<Status>("status"),
   openAccount: () => invoke<void>("open_account"),
   listProfiles: () => invoke<ProfileView[]>("list_profiles"),
-  switchProfile: (id: string) => invoke<void>("switch_profile", { id }),
-  beginAddProfile: () => invoke<void>("begin_add_profile"),
-  cancelAddProfile: () => invoke<void>("cancel_add_profile"),
-  signOut: () => invoke<void>("sign_out"),
+  switchProfile: (id: string) => drafts.leaveAccount(() => invoke<void>("switch_profile", { id })),
+  beginAddProfile: () => drafts.leaveAccount(() => invoke<void>("begin_add_profile")),
+  cancelAddProfile: () => drafts.leaveAccount(() => invoke<void>("cancel_add_profile")),
+  signOut: () => drafts.leaveAccount(() => invoke<void>("sign_out")),
   createAccount: (name: string) => invoke<string[]>("create_account", { name }),
   restoreAccount: (name: string, phrase: string) => invoke<void>("restore_account", { name, phrase }),
   accountWords: () => invoke<string[]>("account_words"),
@@ -627,6 +668,16 @@ export const api = {
   ownDevices: () => invoke<OwnDevice[]>("own_devices"),
   /** Removes another device; returns the groups where only an admin can change the key. */
   removeDevice: (id: string) => invoke<string[]>("remove_device", { id }),
+  /** Own devices that wait for older group messages, the newest first. */
+  devicesWaitingForGroups: () => invoke<WaitingDevice[]>("devices_waiting_for_groups"),
+  approveDevicesForGroups: (ids: string[]) => invoke<void>("approve_devices_for_groups", { ids }),
+  /** Don't ask about these again on this computer. They can still be approved. */
+  devicesNotNow: (ids: string[]) => invoke<void>("devices_not_now", { ids }),
+  /** This computer's older group messages wait for a tap on another device. */
+  groupsWait: () => invoke<boolean>("groups_wait"),
+  /** The devices of the account still have to be looked through once, after the update. */
+  devicesCheckDue: () => invoke<boolean>("devices_check_due"),
+  devicesChecked: () => invoke<void>("devices_checked"),
   /** Joins the code a new device shows; returns who asks and the check. */
   linkJoin: (code: string) => invoke<LinkAsk>("link_join", { code }),
   linkApprove: () => invoke<void>("link_approve"),
@@ -643,7 +694,9 @@ export const api = {
   unblockContact: (rootHex: string) => invoke<void>("unblock_contact", { rootHex }),
   /** Messages with these words, in every chat, newest first. */
   search: (query: string) => invoke<SearchHit[]>("search", { query }),
-  messages: (rootHex: string, limit = 200) => invoke<Message[]>("messages", { rootHex, limit }),
+  /** The messages around `at`, or the newest `before`; null when `at` isn't on this computer. */
+  messagesAt: (rootHex: string, at: number | null, before: number, after: number) =>
+    invoke<MessagePage | null>("messages_at", { rootHex, at, before, after }),
   sendText: (rootHex: string, text: string, replyTo: number | null) =>
     invoke<Message>("send_text", { rootHex, text, replyTo }),
   editText: (rootHex: string, envId: string, text: string) => invoke<void>("edit_text", { rootHex, envId, text }),
@@ -740,7 +793,7 @@ export const api = {
   /** Call when a contact's voice message starts playing. */
   markPlayed: (rootHex: string, messageId: number) => invoke<void>("mark_played", { rootHex, messageId }),
   /** Call while the chat is on screen and the window visible. */
-  markRead: (rootHex: string) => invoke<void>("mark_read", { rootHex }),
+  markRead: (rootHex: string, messageId: number) => invoke<void>("mark_read", { rootHex, messageId }),
   groups: () => invoke<Group[]>("groups"),
   createGroup: (title: string, members: string[]) => invoke<Group>("create_group", { title, members }),
   /** Renames a group and/or sets who is in it (null leaves that part as it is). */
@@ -818,6 +871,7 @@ export const api = {
   nearbyStop: () => invoke<void>("nearby_stop"),
   nearbyStay: (minutes: number) => invoke<void>("nearby_stay", { minutes }),
   nearbyScan: () => invoke<void>("nearby_scan"),
+  nearbyShake: () => invoke<number>("nearby_shake"),
   nearbySend: (keyHex: string, text: string) => invoke<void>("nearby_send", { keyHex, text }),
   nearbyAnswer: (keyHex: string, answer: "accept" | "ignore" | "block") => invoke<void>("nearby_answer", { keyHex, answer }),
   nearbyAddContact: (keyHex: string) => invoke<boolean>("nearby_add_contact", { keyHex }),

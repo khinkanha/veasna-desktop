@@ -1,34 +1,44 @@
 // The search box above the chat list: contacts by name, and messages by their words.
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { api, errorText, type Contact, type SearchHit } from "../api";
+import { createDelayedSearch } from "../lib/delayedSearch";
 import { messageTime } from "../lib/format";
+import { oneLine } from "../lib/markdown";
 import { Avatar } from "../ui/Avatar";
 import { GroupIcon } from "../ui/GroupIcon";
 
 export function Search(props: {
   contacts: Contact[];
   tick: number;
-  open: (root: string) => void;
+  /** Opens a chat, at a message when one was found. */
+  open: (root: string, at?: number) => void;
   searching: (on: boolean) => void;
 }) {
   const [query, setQuery] = createSignal("");
-  const [hits, setHits] = createSignal<SearchHit[]>([]);
+  /** The last answer, and what was asked. */
+  const [answer, setAnswer] = createSignal<{ q: string; hits: SearchHit[] }>();
   const [error, setError] = createSignal("");
-  let seq = 0;
+  const hits = () => answer()?.hits ?? [];
+  const answered = () => answer()?.q === query().trim();
+  const delayed = createDelayedSearch<SearchHit[]>({
+    search: (q) => api.search(q),
+    found: (q, found) => {
+      setError("");
+      setAnswer({ q, hits: found });
+    },
+    failed: (e) => setError(errorText(e)),
+  });
+  onCleanup(delayed.stop);
 
   const active = () => query().trim().length >= 2;
   createEffect(() => props.searching(active()));
   createEffect(
-    on([query, () => props.tick], async ([q]) => {
-      const mine = ++seq;
+    on([query, () => props.tick], ([typed]) => {
+      const q = typed.trim();
+      if (q.length >= 2) return delayed.ask(q);
+      delayed.stop();
       setError("");
-      if (q.trim().length < 2) return setHits([]);
-      try {
-        const found = await api.search(q);
-        if (mine === seq) setHits(found);
-      } catch (e) {
-        if (mine === seq) setError(errorText(e));
-      }
+      setAnswer(undefined);
     }),
   );
 
@@ -38,8 +48,9 @@ export function Search(props: {
   };
   const snippet = (h: SearchHit) => {
     const f = h.message.file;
-    const text = h.message.text || (f ? f.file_name : "");
-    return (h.message.outgoing ? "You: " : "") + text;
+    const text = oneLine(h.message.text) || (f ? f.file_name : "");
+    if (h.message.outgoing) return `You: ${text}`;
+    return h.group ? `${h.sender || "Someone"}: ${text}` : text;
   };
 
   return (
@@ -63,7 +74,7 @@ export function Search(props: {
       <Show when={active()}>
         <div class="list search-results">
           <Show when={people().length > 0}>
-            <h2 class="section-title">Contacts</h2>
+            <h2 class="section-title">Chats</h2>
             <ul class="list" style={{ padding: 0 }}>
               <For each={people()}>
                 {(c) => (
@@ -85,7 +96,14 @@ export function Search(props: {
             </ul>
           </Show>
           <h2 class="section-title">Messages</h2>
-          <Show when={hits().length > 0} fallback={<p class="muted empty-note" aria-live="polite">No messages with “{query().trim()}”.</p>}>
+          <Show when={hits().length > 0} fallback={
+              <Show when={!error()}>
+                <p class="muted empty-note" aria-live="polite">
+                  {answered() ? `No messages with “${query().trim()}”.` : "Searching…"}
+                </p>
+              </Show>
+            }
+          >
             <p class="visually-hidden" aria-live="polite">
               {hits().length === 1 ? "1 message found" : `${hits().length} messages found`}
             </p>
@@ -95,11 +113,11 @@ export function Search(props: {
                   const c = () => props.contacts.find((x) => x.root_hex === h.root_hex);
                   return (
                     <li>
-                      <button onClick={() => { setQuery(""); props.open(h.root_hex); }}>
-                        <Avatar root={h.root_hex} sha={c()?.avatar ?? null} name={h.name} group={Boolean(c()?.group)} tick={props.tick} />
+                      <button onClick={() => { setQuery(""); props.open(h.root_hex, h.message.id); }}>
+                        <Avatar root={h.root_hex} sha={c()?.avatar ?? null} name={h.name} group={h.group} tick={props.tick} />
                         <span class="text">
                           <span class="name">
-                            <Show when={c()?.group}>
+                            <Show when={h.group}>
                               <GroupIcon />
                             </Show>
                             <span class="name-text">{h.name || "Unnamed"}</span>

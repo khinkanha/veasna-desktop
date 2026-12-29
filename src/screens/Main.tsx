@@ -18,16 +18,19 @@ import { QuickDrop } from "./QuickDrop";
 import { Nearby } from "./Nearby";
 import { RelayPage } from "./RelayAdmin";
 import { AddLink } from "./AddLink";
+import { DeviceCards } from "./DeviceCards";
+import { createGroupsQuestion } from "../lib/groupsQuestion";
+import { GROUPS_WAIT, type DevicesAt } from "./Devices";
 import { groupChat, groupPreviewParts } from "../lib/group";
 import { readAhead } from "../lib/wallCache";
 
 type View =
-  | { kind: "chat"; root: string }
+  | { kind: "chat"; root: string; at?: { id: number } }
   | { kind: "profile"; root: string; from?: string }
   | { kind: "add" }
   | { kind: "link" }
   | { kind: "group"; root?: string }
-  | { kind: "settings" }
+  | { kind: "settings"; devices?: DevicesAt }
   | { kind: "relay"; relay: string }
   | { kind: "drop" }
   | { kind: "nearby" }
@@ -60,8 +63,19 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
   // Waves waiting on Nearby, for the dot on its button.
   const [waves, setWaves] = createSignal(0);
 
+  // Own devices that wait for older group messages (PROTOCOL §7.2.3).
+  const question = createGroupsQuestion();
+  const openDevices = (remove?: string) => setView({ kind: "settings", devices: { remove } });
+
   onMount(async () => {
     const stop = await api.onEvent((e) => {
+      const before = question.asking().length;
+      void question
+        .onEvent(e)
+        .then(() => {
+          if (before === 0 && question.asking().length > 0) setAnnounce("There is a question about your devices, above your chats.");
+        })
+        .catch(() => undefined);
       refetch();
       refetchLoopback();
       setTick((t) => t + 1);
@@ -70,6 +84,7 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
       if (e.kind === "accepted") setAnnounce(`${who} accepted your request.`);
       if (e.kind === "group_invite") setAnnounce("You have an invite to a group.");
     });
+    void question.start().catch(() => undefined);
     const countWaves = () =>
       api
         .nearbyState()
@@ -165,8 +180,12 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
             </div>
           </section>
         </Show>
-        <Search contacts={contacts() ?? []} tick={tick()} open={(r) => setView({ kind: "chat", root: r })} searching={setSearching} />
+        <Search contacts={contacts() ?? []} tick={tick()} open={(r, at) => setView({ kind: "chat", root: r, at: at === undefined ? undefined : { id: at } })} searching={setSearching} />
         <div class="list" role="presentation" hidden={searching()}>
+          <DeviceCards question={question} openDevices={openDevices} announce={setAnnounce} />
+          <Show when={question.groupsWait()}>
+            <p class="hint groups-wait">{GROUPS_WAIT}</p>
+          </Show>
           <Invites items={invites() ?? []} contacts={contacts() ?? []} answered={(uid, joined) => {
             refetch();
             if (joined) setAnnounce("You accepted. You'll be in the group once its admin adds you.");
@@ -217,6 +236,7 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
             {(c) => (
               <Chat
                 contact={c()}
+                at={(view() as { at?: { id: number } }).at}
                 contacts={contacts() ?? []}
                 tick={tick()}
                 back={() => setView({ kind: "none" })}
@@ -292,6 +312,8 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
               back={() => setView({ kind: "none" })}
               changed={props.refreshStatus}
               openRelay={(relay) => setView({ kind: "relay", relay })}
+              devicesAt={(view() as { devices?: DevicesAt }).devices}
+              question={question}
             />
           </Match>
           <Match when={view().kind === "relay" && view()}>

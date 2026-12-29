@@ -48,6 +48,7 @@ fn plain(e: veasna_core::Error) -> String {
     match e {
         E::NotAContact => "You can write to this person once they accept your request.".into(),
         E::Blocked => "You blocked this person.".into(),
+        E::EmojiInName => "Names can't contain emoji.".into(),
         E::Invalid(what) if what.contains("empty") => "Write something first.".into(),
         E::Invalid(what) if what.contains("name") => "Use a shorter name.".into(),
         E::Invalid(what) if what.contains("picture") => {
@@ -355,8 +356,13 @@ fn alert_text(name: &str, m: &Message, text: bool) -> (String, String) {
 /// the background, and keeps the unread count on the app icon. Never shows anything secret.
 async fn alert(app: &AppHandle, ev: &Event) {
     use tauri_plugin_notification::NotificationExt;
-    let watch =
-        matches!(ev, Event::MessageAdded { .. } | Event::ContactRequest { .. } | Event::MessagesRead { .. });
+    let watch = matches!(
+        ev,
+        Event::MessageAdded { .. }
+            | Event::ContactRequest { .. }
+            | Event::MessagesRead { .. }
+            | Event::GroupsRead { .. }
+    );
     if !watch {
         return;
     }
@@ -436,6 +442,12 @@ impl UiEvent {
             Event::GroupChanged { group_hex } => ("group", group_hex, 0),
             Event::GroupInvite { group_hex, .. } => ("group_invite", group_hex, 0),
             Event::RelayAdminLinked => ("relay_admin", String::new(), 0),
+            // Several groups at once: the window reads its list again.
+            Event::GroupsRead { .. } => ("refresh", String::new(), 0),
+            // The window reads which devices were asked about.
+            Event::GroupsAsk { .. } => ("groups_ask", String::new(), 0),
+            Event::GroupsAnswered { device_hex } => ("groups_answered", device_hex, 0),
+            Event::GroupsWait { .. } => ("groups_wait", String::new(), 0),
             Event::Duplicate
             | Event::Ignored
             | Event::RelaysChanged
@@ -630,12 +642,15 @@ fn new_store(state: &App) -> Res<Store> {
 #[tauri::command]
 async fn create_account(app: AppHandle, state: State<'_, App>, name: String) -> Res<Vec<String>> {
     let name = check_name(&name)?;
+    // Before the database file exists, so a refused name leaves nothing behind.
+    veasna_core::check_own_name(&name, None).map_err(plain)?;
     let _turn = state.lifecycle.lock().await;
     let core = Core::create(new_store(&state)?, &name, now()).map_err(plain)?;
     let words = words::split(&core.phrase());
     let data = state.data_dir();
     let mut s = Settings::load(&data);
     s.backed_up = false;
+    s.devices_checked = true;
     s.save(&data)?;
     start(&app, &state, core).await?;
     Ok(words)
@@ -645,6 +660,8 @@ async fn create_account(app: AppHandle, state: State<'_, App>, name: String) -> 
 #[tauri::command]
 async fn restore_account(app: AppHandle, state: State<'_, App>, name: String, phrase: String) -> Res<()> {
     let name = check_name(&name)?;
+    // Before the database file exists, so a refused name leaves nothing behind.
+    veasna_core::check_own_name(&name, None).map_err(plain)?;
     let phrase = zeroize::Zeroizing::new(words::normalise(&phrase));
     if phrase.split(' ').count() != 24 {
         return Err("Type all 24 words, in order.".into());
@@ -667,6 +684,7 @@ async fn restore_account(app: AppHandle, state: State<'_, App>, name: String, ph
     };
     let mut s = Settings::load(&data);
     s.backed_up = true;
+    s.devices_checked = true;
     s.save(&data)?;
     start(&app, &state, core).await
 }
@@ -1062,6 +1080,8 @@ struct DeviceView {
     kind: String,
     /// When this computer last heard from it; 0 if never.
     seen_ms: i64,
+    /// It gets groups and their older messages from this computer (PROTOCOL §7.2.3).
+    groups: bool,
 }
 
 /// The devices of this account.
@@ -1073,14 +1093,77 @@ async fn own_devices(state: State<'_, App>) -> Res<Vec<DeviceView>> {
     Ok(list
         .into_iter()
         .map(|d| DeviceView {
-            name: names.get(&d.device_hex).cloned().unwrap_or_default(),
+            name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
             id: d.device_hex,
             this: d.this,
             since_ms: d.issued_ms,
             kind: d.kind,
             seen_ms: d.seen_ms,
+            groups: d.groups,
         })
         .collect())
+}
+
+/// Another device of the account that waits for older group messages (PROTOCOL §7.2.3).
+#[derive(Serialize)]
+struct WaitingDevice {
+    id: String,
+    /// "Not now" was chosen here.
+    not_now: bool,
+    /// The question about it was asked here before.
+    asked: bool,
+}
+
+/// The devices that get no groups from this computer until the person says yes here.
+#[tauri::command]
+async fn devices_waiting_for_groups(state: State<'_, App>) -> Res<Vec<WaitingDevice>> {
+    let node = state.node().await?;
+    let list = node.core().waiting_for_groups(now()).map_err(plain)?;
+    Ok(list
+        .into_iter()
+        .map(|d| WaitingDevice { id: d.device_hex, not_now: d.not_now, asked: d.asked })
+        .collect())
+}
+
+/// Lets these devices have the account's groups and their older messages.
+#[tauri::command]
+async fn approve_devices_for_groups(state: State<'_, App>, ids: Vec<String>) -> Res<()> {
+    let node = state.node().await?;
+    let devices = ids.iter().map(|id| root_of(id)).collect::<Res<Vec<_>>>()?;
+    node.approve_for_groups(&devices).map_err(plain)?;
+    Ok(())
+}
+
+/// "Not now": this computer doesn't ask about these devices again.
+#[tauri::command]
+async fn devices_not_now(state: State<'_, App>, ids: Vec<String>) -> Res<()> {
+    let node = state.node().await?;
+    for id in &ids {
+        node.core().groups_not_now(&root_of(id)?).map_err(plain)?;
+    }
+    Ok(())
+}
+
+/// The older group messages of this computer wait for a tap on another device.
+#[tauri::command]
+async fn groups_wait(state: State<'_, App>) -> Res<bool> {
+    let node = state.node().await?;
+    let waits = node.core().groups_wait(now()).map_err(plain)?;
+    Ok(waits)
+}
+
+/// The account was here before the update, and the person hasn't looked through its devices yet.
+#[tauri::command]
+async fn devices_check_due(state: State<'_, App>) -> Res<bool> {
+    Ok(!Settings::load(&state.data_dir()).devices_checked)
+}
+
+#[tauri::command]
+async fn devices_checked(state: State<'_, App>) -> Res<()> {
+    let data = state.data_dir();
+    let mut s = Settings::load(&data);
+    s.devices_checked = true;
+    s.save(&data)
 }
 
 /// Removes another device of this account (PROTOCOL §4.7.1). Returns the titles of groups where
@@ -1242,6 +1325,7 @@ async fn finish_link(app: &AppHandle, linked: veasna_core::net::Linked) -> Res<(
     // The 24 words are already backed up on the other device's account.
     let mut s = Settings::load(&data);
     s.backed_up = true;
+    s.devices_checked = true;
     s.save(&data)?;
     start(app, &state, core).await
 }
@@ -1271,10 +1355,16 @@ async fn add_loopback(state: State<'_, App>) -> Res<String> {
 // Messages
 
 #[tauri::command]
-async fn messages(state: State<'_, App>, root_hex: String, limit: usize) -> Res<Vec<Message>> {
+async fn messages_at(
+    state: State<'_, App>,
+    root_hex: String,
+    at: Option<i64>,
+    before: usize,
+    after: usize,
+) -> Res<Option<veasna_core::MessagePage>> {
     let node = state.node().await?;
-    let m = node.core().messages(&root_of(&root_hex)?, limit.clamp(1, 2000)).map_err(plain)?;
-    Ok(m)
+    let (before, after) = (before.min(500), after.min(500));
+    node.core().messages_at(&root_of(&root_hex)?, at, before, after).map_err(plain)
 }
 
 #[tauri::command]
@@ -1323,10 +1413,10 @@ const MAX_VOICE: u64 = 64 * 1024 * 1024;
 /// Longest clipboard-pasted file held in memory to send.
 const MAX_PASTE: u64 = 64 * 1024 * 1024;
 
-/// What `send_files` has made of one file: a photo it drew again, or the file as it is.
+/// What `send_files` has made of one file: a photo it drew again, or a message with the file as it is.
 enum Ready {
     Photo(photos::Photo),
-    File(veasna_core::files::SealedFile),
+    Sent(Box<Message>),
 }
 
 /// Sends a file the person picked in the open dialog, with optional caption and reply target.
@@ -1350,13 +1440,19 @@ async fn send_file(
     let mime = mime_of(&name);
     let node = state.node().await?;
     let n2 = node.clone();
-    let sealed = tauri::async_runtime::spawn_blocking(move || {
+    let m = tauri::async_runtime::spawn_blocking(move || {
         let mut f = std::fs::File::open(&path).map_err(|_| "That file can't be opened.".to_string())?;
-        veasna_core::files::seal_file(
+        veasna_core::send_file_from(
+            || n2.core(),
             &mut f,
             meta.len(),
-            |sha, data| n2.core().store_own_blob(sha, data, now()),
+            now(),
             |_, _| {},
+            || false,
+            |core, sealed| {
+                let caption = caption.as_deref();
+                core.send_sealed_file_with_caption(&root, sealed, &name, mime, caption, reply_to, now())
+            },
         )
         .map_err(|e| match e {
             veasna_core::Error::Invalid(w) if w.contains("read") => "That file can't be read.".to_string(),
@@ -1365,10 +1461,6 @@ async fn send_file(
     })
     .await
     .map_err(|_| "That file can't be read.".to_string())??;
-    let m = node
-        .core()
-        .send_sealed_file_with_caption(&root, sealed, &name, mime, caption.as_deref(), reply_to, now())
-        .map_err(plain)?;
     node.kick();
     Ok(m)
 }
@@ -1407,23 +1499,30 @@ async fn send_files(
     let mut sent = Vec::with_capacity(items.len());
     let base_ms = now();
     for (i, (path, len, name, mime)) in items.into_iter().enumerate() {
-        let cap = if i == 0 { caption.as_deref() } else { None };
+        let cap = if i == 0 { caption.clone() } else { None };
+        let at_ms = base_ms + i as i64;
         let rep = if i == 0 { reply_to } else { None };
         tracing::debug!("send_files[{i}]: {name} ({len} bytes, {mime})");
         // A photo goes as a smaller copy without its tags, unless the person asked for the file.
         let keep_file = as_file.get(i).copied().unwrap_or(false);
-        let n2 = node.clone();
+        let (n2, cap2, name2) = (node.clone(), cap.clone(), name.clone());
         let ready = tauri::async_runtime::spawn_blocking(move || {
             if let Some(photo) = photos::from_file(&path, len, mime, keep_file) {
                 return Ok::<_, String>(Ready::Photo(photo));
             }
             let mut f =
                 std::fs::File::open(&path).map_err(|_| "One of those files can't be opened.".to_string())?;
-            let sealed = veasna_core::files::seal_file(
+            let sent = veasna_core::send_file_from(
+                || n2.core(),
                 &mut f,
                 len,
-                |sha, data| n2.core().store_own_blob(sha, data, now()),
+                now(),
                 |_, _| {},
+                || false,
+                |core, sealed| {
+                    let cap = cap2.as_deref();
+                    core.send_sealed_file_with_caption(&to, sealed, &name2, mime, cap, rep, at_ms)
+                },
             )
             .map_err(|e| match e {
                 veasna_core::Error::Invalid(w) if w.contains("read") => {
@@ -1431,7 +1530,7 @@ async fn send_files(
                 }
                 e => plain(e),
             })?;
-            Ok(Ready::File(sealed))
+            Ok(Ready::Sent(Box::new(sent)))
         })
         .await
         .map_err(|_| "One of those files can't be read.".to_string())??;
@@ -1447,22 +1546,14 @@ async fn send_files(
             Ready::Photo(photo) => {
                 let name = photos::name_for(&name, &photo);
                 let meta = FileMeta {
-                    caption: cap,
+                    caption: cap.as_deref(),
                     reply_to: rep,
                     preview: photo.preview(),
                     ..FileMeta::named(&name, photo.mime)
                 };
-                node.core().send_media(&to, &photo.bytes, meta, base_ms + i as i64)
+                node.core().send_media(&to, &photo.bytes, meta, at_ms)
             }
-            Ready::File(sealed) => node.core().send_sealed_file_with_caption(
-                &to,
-                sealed,
-                &name,
-                mime,
-                cap,
-                rep,
-                base_ms + i as i64,
-            ),
+            Ready::Sent(m) => Ok(*m),
         };
         let due_n = node.core().due(now()).map(|d| d.len());
         tracing::debug!(
@@ -1573,6 +1664,22 @@ async fn set_mute(state: State<'_, App>, root_hex: String, until_ms: Option<i64>
     node.core().set_mute(&chat, until_ms, now()).map_err(plain)?;
     node.kick();
     Ok(())
+}
+
+/// Text typed in a chat but not sent, kept on this computer only; empty if there is none.
+#[tauri::command]
+async fn draft(state: State<'_, App>, root_hex: String) -> Res<String> {
+    let node = state.node().await?;
+    let chat = root_of(&root_hex)?;
+    node.core().draft(&chat).map_err(plain)
+}
+
+/// Keeps what is typed in a chat; empty removes it.
+#[tauri::command]
+async fn set_draft(state: State<'_, App>, root_hex: String, text: String) -> Res<()> {
+    let node = state.node().await?;
+    let chat = root_of(&root_hex)?;
+    node.core().set_draft(&chat, &text).map_err(plain)
 }
 
 #[tauri::command]
@@ -1876,12 +1983,12 @@ async fn mark_played(state: State<'_, App>, root_hex: String, message_id: i64) -
     Ok(())
 }
 
-/// Marks a chat read while it is on screen and the window is visible: the contact's app shows
-/// ✓✓ on their messages (PROTOCOL §4.5).
+/// Marks a chat read up to the newest message the person has seen, while it is on screen and the
+/// window is visible: the contact's app shows ✓✓ on their messages (PROTOCOL §4.5).
 #[tauri::command]
-async fn mark_read(state: State<'_, App>, root_hex: String) -> Res<()> {
+async fn mark_read(state: State<'_, App>, root_hex: String, message_id: i64) -> Res<()> {
     let node = state.node().await?;
-    if node.core().mark_read(&root_of(&root_hex)?, now()).map_err(plain)? {
+    if node.core().mark_read_to(&root_of(&root_hex)?, message_id, now()).map_err(plain)? {
         node.kick();
     }
     Ok(())
@@ -2378,6 +2485,7 @@ pub fn run() {
             nearby::nearby_stop,
             nearby::nearby_stay,
             nearby::nearby_scan,
+            nearby::nearby_shake,
             nearby::nearby_send,
             nearby::nearby_answer,
             nearby::nearby_add_contact,
@@ -2421,6 +2529,12 @@ pub fn run() {
             set_dir_profile,
             own_devices,
             remove_device,
+            devices_waiting_for_groups,
+            approve_devices_for_groups,
+            devices_not_now,
+            groups_wait,
+            devices_check_due,
+            devices_checked,
             link_join,
             link_approve,
             link_decline,
@@ -2450,7 +2564,7 @@ pub fn run() {
             add_loopback,
             accept_contact,
             block_contact,
-            messages,
+            messages_at,
             send_text,
             edit_text,
             delete_message,
@@ -2461,6 +2575,8 @@ pub fn run() {
             file_info_preview,
             wallpaper,
             set_mute,
+            draft,
+            set_draft,
             pin_message,
             unpin_message,
             pinned_messages,
@@ -2539,6 +2655,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_refused_name_says_why() {
+        let why = |name| veasna_core::check_own_name(name, None).map_err(plain);
+        assert_eq!(why("Dara 😀"), Err("Names can't contain emoji.".to_string()));
+        assert_eq!(why("សុខ ដារ៉ា"), Ok(()));
+    }
 
     #[test]
     fn link_check_names_every_picture() {
@@ -2625,5 +2748,13 @@ mod tests {
         assert!(UiEvent::of(Event::Ignored).is_none());
         let e = UiEvent::of(Event::MessageAdded { contact_hex: "ab".into(), message_id: 3 }).expect("event");
         assert_eq!((e.kind, e.id), ("message", 3));
+    }
+
+    #[test]
+    fn a_question_and_its_answer_reach_the_window() {
+        let e = UiEvent::of(Event::GroupsAsk { devices_hex: vec!["aa".into(), "bb".into()] }).expect("event");
+        assert_eq!((e.kind, e.contact_hex.as_str()), ("groups_ask", ""));
+        let e = UiEvent::of(Event::GroupsAnswered { device_hex: "aa".into() }).expect("event");
+        assert_eq!((e.kind, e.contact_hex.as_str()), ("groups_answered", "aa"));
     }
 }

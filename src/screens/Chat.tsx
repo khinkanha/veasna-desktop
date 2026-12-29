@@ -2,17 +2,19 @@ import { chatSurface } from "../ui/Appearance";
 import { knownWallpaper, noteWallpaper } from "../lib/wallCache";
 // One chat: its messages, pinned bar, staged attachments, drag-drop, and the composer.
 // A pending request shows accept / block instead.
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { albumLabel, albumOf, columns, rows } from "../lib/album";
-import { api, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
+import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
 import { directNote, onItsWay } from "../lib/files";
+import { oneLine } from "../lib/markdown";
 import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
 import { Avatar } from "../ui/Avatar";
 import { Badges } from "../ui/Badges";
+import { ChatEnd, ToNewest } from "../ui/ChatEnds";
 import { RichText } from "../ui/RichText";
 import { StatusIcon, tickOf } from "../ui/StatusIcon";
 import { Recorder, VoicePlayer } from "../ui/Voice";
@@ -20,6 +22,7 @@ import { Forward } from "./Forward";
 import { memberLine, nameHue, roleOf, runPlaces, senderName } from "../lib/group";
 import { MuteButton } from "../ui/Mute";
 import { statusLine, type ContactStatus } from "../lib/status";
+import { answered, createChatPages, endInView } from "../lib/chatPages";
 import { Loads, sideFor, whenNear } from "../lib/lazy";
 import { thumbUrl } from "../lib/media";
 import { MediaFrame } from "../ui/MediaFrame";
@@ -144,13 +147,15 @@ function snippetOf(m: Message): string {
   if (m.deleted) return "Message deleted";
   if (m.voice) return "Voice message";
   if (m.sticker) return `${m.text.trim()} Sticker`;
-  if (m.text.trim()) return m.text.trim().replace(/\s+/g, " ");
+  if (m.text.trim()) return oneLine(m.text);
   if (m.file) return m.file.file_name;
   return "";
 }
 
 export function Chat(props: {
   contact: Contact;
+  /** Opens the chat at this message, one that was found. A new object each time. */
+  at?: { id: number };
   contacts: Contact[];
   tick: number;
   back: () => void;
@@ -159,7 +164,9 @@ export function Chat(props: {
   /** Opens a group member's profile (their name or picture above or beside a message). */
   openPerson?: (rootHex: string) => void;
 }) {
-  const root = () => props.contact.root_hex;
+  // The contact is a new object after every refresh. What starts over with another chat follows
+  // this value, which changes only then.
+  const root = createMemo(() => props.contact.root_hex);
   const [paper] = createResource(() => [root(), props.tick] as const, async ([id]) => {
     try {
       const value = await api.wallpaper(id);
@@ -179,7 +186,17 @@ export function Chat(props: {
     const g = group();
     return g ? senderName(g, m) : m.outgoing ? "You" : props.contact.name;
   };
-  const [messages, { refetch }] = createResource(root, (r) => api.messages(r));
+  // Whether the newest message is in view, so that the chat goes on with new ones.
+  let following = true;
+  /** The message found that this chat was last opened at. */
+  let wentTo: { id: number } | undefined;
+  const [away, setAway] = createSignal(false);
+  const follow = (yes: boolean) => {
+    following = yes;
+    setAway(!yes);
+  };
+  const pages = createChatPages({ root, load: api.messagesAt, place: () => (following ? null : middleInView()) });
+  const messages = () => pages.page()?.messages;
   const shownRows = createMemo(() => rows(messages() ?? []));
   /** Groups: the name on the first message of one person's run, their picture beside the last. */
   const places = createMemo(() => runPlaces(shownRows()));
@@ -189,10 +206,11 @@ export function Chat(props: {
 
   // PROTOCOL §9.8: online / last seen for a 1:1 chat, asked again every minute while it's open.
   const [status, setStatus] = createSignal<ContactStatus | undefined>();
+  const hasStatus = createMemo(() => !group() && props.contact.state === "approved");
   createEffect(
-    on(root, (r) => {
+    on([root, hasStatus], ([r, has]) => {
       setStatus(undefined);
-      if (group() || props.contact.state !== "approved") return;
+      if (!has) return;
       const ask = () =>
         api.contactStatuses([r]).then(
           (l) => setStatus(l[0]),
@@ -203,6 +221,11 @@ export function Chat(props: {
       onCleanup(() => clearInterval(t));
     }),
   );
+
+  let closed = false;
+  onCleanup(() => (closed = true));
+  /** This chat is still the one on screen (a send may end after another was opened). */
+  const stillIn = (r: string) => !closed && root() === r;
 
   const [text, setText] = createSignal("");
   const [replyTo, setReplyTo] = createSignal<Message | null>(null);
@@ -247,17 +270,45 @@ export function Chat(props: {
     on(
       () => props.tick,
       () => {
-        refetch();
+        void pages.refresh();
         refetchPinned();
       },
       { defer: true },
     ),
   );
-  // Keep the newest message in view.
-  createEffect(on(messages, () => requestAnimationFrame(toBottom)));
+  // Reading the newest messages keeps the newest in view. Reading older ones, what is on the
+  // screen stays where it is when messages come or go above it.
+  let reading: { id: string; top: number }[] = [];
+  // Runs before the list is drawn again, so the places are measured in the old one.
+  createComputed(on(pages.page, () => (reading = following ? [] : inView()), { defer: true }));
   createEffect(
-    on(root, () => {
-      setText("");
+    on(pages.page, () => {
+      if (following) {
+        requestAnimationFrame(() => {
+          if (following) toBottom();
+          markRead();
+        });
+        return;
+      }
+      requestAnimationFrame(markRead);
+      for (const { id, top } of reading) {
+        const el = list?.querySelector<HTMLElement>(`#${id}`);
+        if (!el || !list) continue;
+        list.scrollTop += el.getBoundingClientRect().top - top;
+        return;
+      }
+    }),
+  );
+  createEffect(
+    on(root, (r) => {
+      pages.reset();
+      wentTo = props.at;
+      follow(!wentTo);
+      if (!wentTo) void pages.refresh();
+      setText(drafts.now(r));
+      void drafts.load(r).then((t) => {
+        if (stillIn(r) && !editing() && !text()) setText(t);
+      });
       setReplyTo(null);
       setEditing(null);
       setError("");
@@ -266,7 +317,20 @@ export function Chat(props: {
       setFlashId(null);
       setPinIndex(0);
       clearStaged();
+      if (wentTo) void jumpTo(wentTo.id);
     }),
+  );
+  // Another message found in the chat that is open.
+  createEffect(
+    on(
+      () => props.at,
+      (at) => {
+        if (!at || at === wentTo) return;
+        wentTo = at;
+        void jumpTo(at.id);
+      },
+      { defer: true },
+    ),
   );
 
   // Live file transfer progress and cancellation events.
@@ -317,16 +381,46 @@ export function Chat(props: {
     });
   });
 
-  // Read marks (PROTOCOL §4.5): only while this chat is on screen and the window is in front.
+  /** The newest message, once its lower end is on the screen; null before that. */
+  function newestShown(): number | null {
+    const p = pages.page();
+    const row = shownRows().at(-1);
+    const el = row && list?.querySelector(`#msg-${row.id}`);
+    if (!list || !el || !p || p.more_after) return null;
+    // An album's row shows its items up to the last one.
+    return endInView(el.getBoundingClientRect(), list.getBoundingClientRect()) ? (p.messages.at(-1)?.id ?? null) : null;
+  }
+
+  // Read marks (PROTOCOL §4.5): only while this chat is on screen and the window is in front, and only
+  // up to the newest message that was shown. One that came since then isn't marked.
+  let marked: number | null = null;
   const markRead = () => {
+    const seen = newestShown();
+    if (seen === null || seen === marked) return;
     if (props.contact.state !== "approved" || document.visibilityState !== "visible" || !document.hasFocus()) return;
     if (!messages()?.some((m) => !m.outgoing)) return;
-    api.markRead(root()).then(
+    marked = seen;
+    api.markRead(root(), seen).then(
       () => props.changed(),
-      () => {},
+      // The next look at the chat tries again.
+      () => {
+        if (marked === seen) marked = null;
+      },
     );
   };
-  createEffect(on(messages, () => markRead(), { defer: true }));
+  // A request that is accepted shows the messages that are here already, without a new one.
+  const state = createMemo(() => props.contact.state);
+  createEffect(
+    on(
+      state,
+      () =>
+        requestAnimationFrame(() => {
+          if (following) toBottom();
+          markRead();
+        }),
+      { defer: true },
+    ),
+  );
   onMount(() => {
     window.addEventListener("focus", markRead);
     document.addEventListener("visibilitychange", markRead);
@@ -336,44 +430,111 @@ export function Chat(props: {
     });
   });
 
+  /** The messages on the screen, from the top, and where they are. */
+  function inView(): { id: string; top: number }[] {
+    if (!list) return [];
+    const { top: from, bottom: to } = list.getBoundingClientRect();
+    const seen: { id: string; top: number }[] = [];
+    for (const el of list.querySelectorAll<HTMLElement>("li.msg")) {
+      const at = el.getBoundingClientRect();
+      if (at.top >= to) break;
+      if (at.bottom > from) seen.push({ id: el.id, top: at.top });
+    }
+    return seen;
+  }
+
+  function middleInView(): number | null {
+    const seen = inView();
+    const mid = seen[seen.length >> 1];
+    return mid ? Number(mid.id.slice("msg-".length)) : null;
+  }
+
   function toBottom() {
     if (list) list.scrollTop = list.scrollHeight;
   }
 
-  // Smoothly scroll to a quoted or pinned message and briefly highlight it.
-  const jumpTo = (targetId: number) => {
-    const all = messages() ?? [];
-    const found = all.find((m) => m.id === targetId);
+  /** Shows a message that is in the list and highlights it briefly. */
+  const show = (targetId: number, behavior: ScrollBehavior) => {
+    const found = messages()?.find((m) => m.id === targetId);
     const rowId = found?.album_id ? found.album_id : targetId;
-    const el = list?.querySelector<HTMLElement>(`#msg-${rowId}`);
-    if (!el) {
-      setError("That message is older than the messages currently shown.");
-      return;
-    }
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    list?.querySelector<HTMLElement>(`#msg-${rowId}`)?.scrollIntoView({ behavior, block: "center" });
     setFlashId(rowId);
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => setFlashId(null), 1600);
   };
+  // To a quoted, pinned or found message. One that isn't loaded comes with the messages around it.
+  const jumpTo = async (targetId: number) => {
+    setError("");
+    if (messages()?.some((m) => m.id === targetId)) {
+      show(targetId, "smooth");
+      return;
+    }
+    const empty = !pages.page();
+    const end = await pages.goTo(targetId, () => {
+      follow(false);
+      show(targetId, "instant");
+    });
+    if (end === "gone") setError("That message isn't on this device any more.");
+    if (end === "failed") setError("Couldn't load that message. Try again.");
+    // The chat was to open there: then at its newest message.
+    if (empty && (end === "gone" || end === "failed")) {
+      follow(true);
+      void pages.refresh();
+    }
+  };
+  const toNewest = async () => {
+    follow(true);
+    // The button goes away: on with writing.
+    box?.focus();
+    if (!pages.page()?.more_after) {
+      toBottom();
+      markRead();
+      return;
+    }
+    if ((await pages.refresh()) !== "failed") return;
+    follow(false);
+    setError("Couldn't load newer messages. Try again.");
+  };
 
   // Reading the newest messages: pictures that open keep the bottom in view. Reading older
   // ones: a picture that opens above them doesn't move what is being read.
-  let atBottom = true;
+  let scrollFrame = 0;
   const onScroll = () => {
-    if (list) atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    if (!list || !pages.page()) return;
+    const below = list.scrollHeight - list.scrollTop - list.clientHeight;
+    const newest = below < 60 && !pages.page()?.more_after;
+    if (newest !== following) follow(newest);
+    scrollFrame ||= requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (!list) return;
+      markRead();
+      pages.scrolled(list.scrollTop, list.scrollHeight - list.scrollTop - list.clientHeight, list.clientHeight);
+    });
   };
+  onCleanup(() => cancelAnimationFrame(scrollFrame));
   const pictureLoaded: Loaded = (el, before) => {
     if (!list) return;
-    if (atBottom) return toBottom();
+    if (following) return toBottom();
     const grew = el.offsetHeight - before;
     if (grew !== 0 && el.getBoundingClientRect().bottom <= list.getBoundingClientRect().top + 1) list.scrollTop += grew;
+  };
+
+  const typed = (t: string) => {
+    setText(t);
+    if (!editing()) drafts.keep(root(), t);
+  };
+  /** Leaves editing, back to what was typed before it. */
+  const stopEditing = () => {
+    if (!editing()) return;
+    setEditing(null);
+    setText(drafts.now(root()));
   };
 
   const run = async (f: () => Promise<unknown>) => {
     setError("");
     try {
       await f();
-      refetch();
+      void pages.refresh();
       refetchPinned();
       props.changed();
     } catch (e) {
@@ -510,6 +671,7 @@ export function Chat(props: {
 
     if (items.length > 0 && !ed) {
       setSending(true);
+      // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
       void run(async () => {
         try {
           const caption = t.trim() || null;
@@ -534,9 +696,13 @@ export function Chat(props: {
               URL.revokeObjectURL(item.thumb_url);
             }
           }
-          setStaged([]);
-          setText("");
-          setReplyTo(null);
+          drafts.sent(r, t);
+          if (stillIn(r)) {
+            follow(true);
+            setStaged([]);
+            if (text() === t) setText("");
+            setReplyTo(null);
+          }
         } finally {
           setSending(false);
         }
@@ -545,24 +711,38 @@ export function Chat(props: {
     }
 
     if (!t.trim()) return;
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       if (ed) await api.editText(r, ed.env_id, t);
-      else await api.sendText(r, t, reply);
-      setText("");
+      else {
+        await api.sendText(r, t, reply);
+        drafts.sent(r, t);
+      }
+      if (!stillIn(r)) return;
+      if (ed) {
+        if (editing() === ed) stopEditing();
+        return;
+      }
+      follow(true);
+      if (text() === t) setText("");
       setReplyTo(null);
-      setEditing(null);
     });
   };
 
   const sendSticker = (s: Sticker) => {
     const r = root();
     const reply = replyTo()?.id ?? null;
-    const typed = singleEmoji(text()) === s.emoji;
+    const t = text();
+    const same = singleEmoji(t) === s.emoji;
     setStickersOpen(false);
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       await api.sendSticker(r, s, reply);
+      if (same) drafts.sent(r, t);
+      if (!stillIn(r)) return;
+      follow(true);
       setReplyTo(null);
-      if (typed) setText("");
+      if (same && text() === t) setText("");
     });
   };
 
@@ -610,7 +790,7 @@ export function Chat(props: {
     void api.resumeTransfer(sha);
   };
 
-  const byId = (id: number | null) => (id == null ? undefined : messages()?.find((m) => m.id === id));
+  const byId = (id: number | null) => answered(pages.page(), id);
 
   return (
     <div class="chat-shell" classList={{ "is-dragging": dragging() }}>
@@ -650,7 +830,7 @@ export function Chat(props: {
             <button
               type="button"
               class="pin-jump"
-              onClick={() => jumpTo(ap().message.id)}
+              onClick={() => void jumpTo(ap().message.id)}
               title="Jump to pinned message"
             >
               <span class="pin-label">
@@ -722,11 +902,13 @@ export function Chat(props: {
           ref={list}
           onScroll={onScroll}
           aria-label={group() ? `Messages in ${props.contact.name}` : `Messages with ${props.contact.name}`}
-          aria-live="polite"
+          /* Older messages that are loaded aren't news to read out. */
+          aria-live={away() ? "off" : "polite"}
         >
           <Show when={messages()?.length === 0}>
             <li class="empty muted">No messages yet. Say hello.</li>
           </Show>
+          <ChatEnd pages={pages} end="older" />
           <For each={shownRows()}>
             {(m, i) => (
               <li
@@ -757,7 +939,7 @@ export function Chat(props: {
                       type="button"
                       class="quote"
                       aria-label={`Jump to quoted message: ${snippetOf(q())}`}
-                      onClick={() => jumpTo(q().id)}
+                      onClick={() => void jumpTo(q().id)}
                     >
                       {snippetOf(q())}
                     </button>
@@ -772,6 +954,7 @@ export function Chat(props: {
                         <Body
                           m={m}
                           root={root()}
+                          tick={props.tick}
                           save={saveAs}
                           loaded={pictureLoaded}
                           transfers={transfers()}
@@ -779,7 +962,7 @@ export function Chat(props: {
                           onRetryTransfer={retryTransfer}
                           openPack={(st) => setPackSheet({ src: st.src, pack: st.pack, relays: st.relays })}
                           changed={() => {
-                            refetch();
+                            void pages.refresh();
                             props.changed();
                           }}
                         />
@@ -833,7 +1016,7 @@ export function Chat(props: {
                   <div class="actions" role="group" aria-label="Message actions">
                     <button
                       onClick={() => {
-                        setEditing(null);
+                        stopEditing();
                         setReplyTo(m);
                         setActionsFor(null);
                         box?.focus();
@@ -895,7 +1078,13 @@ export function Chat(props: {
               </li>
             )}
           </For>
+          <ChatEnd pages={pages} end="newer" />
         </ol>
+        <Show when={away() && pages.page()}>
+          <div class="to-newest-place">
+            <ToNewest go={() => void toNewest()} />
+          </div>
+        </Show>
 
         <Show when={dragging()}>
           <div class="drop-overlay" aria-live="polite">
@@ -924,8 +1113,7 @@ export function Chat(props: {
             <button
               onClick={() => {
                 setReplyTo(null);
-                setEditing(null);
-                setText("");
+                stopEditing();
               }}
             >
               Cancel
@@ -1094,13 +1282,13 @@ export function Chat(props: {
               rows={1}
               placeholder={staged().length > 0 ? "Add a caption (optional)…" : "Write a message"}
               value={text()}
-              onInput={(e) => setText(e.currentTarget.value)}
+              onInput={(e) => typed(e.currentTarget.value)}
               onPaste={onPaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.isComposing) send(e);
                 if (e.key === "Escape") {
                   setReplyTo(null);
-                  setEditing(null);
+                  stopEditing();
                 }
               }}
             />
@@ -1236,10 +1424,11 @@ function Body(props: {
   onRetryTransfer: (sha: string) => void;
   openPack: (s: Sticker) => void;
   changed: () => void;
+  tick: number;
 }) {
   return (
     <Show when={props.m.sticker} fallback={<MessageBody {...props} />}>
-      {(st) => <StickerBubble sticker={st()} onOpenPack={(s) => props.openPack(s)} />}
+      {(st) => <StickerBubble sticker={st()} tick={props.tick} onOpenPack={(s) => props.openPack(s)} />}
     </Show>
   );
 }
