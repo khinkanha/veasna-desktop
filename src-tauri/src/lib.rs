@@ -1276,10 +1276,16 @@ async fn add_loopback(state: State<'_, App>) -> Res<String> {
 // Messages
 
 #[tauri::command]
-async fn messages(state: State<'_, App>, root_hex: String, limit: usize) -> Res<Vec<Message>> {
+async fn messages_at(
+    state: State<'_, App>,
+    root_hex: String,
+    at: Option<i64>,
+    before: usize,
+    after: usize,
+) -> Res<Option<veasna_core::MessagePage>> {
     let node = state.node().await?;
-    let m = node.core().messages(&root_of(&root_hex)?, limit.clamp(1, 2000)).map_err(plain)?;
-    Ok(m)
+    let (before, after) = (before.min(500), after.min(500));
+    node.core().messages_at(&root_of(&root_hex)?, at, before, after).map_err(plain)
 }
 
 #[tauri::command]
@@ -1897,12 +1903,12 @@ async fn mark_played(state: State<'_, App>, root_hex: String, message_id: i64) -
     Ok(())
 }
 
-/// Marks a chat read while it is on screen and the window is visible: the contact's app shows
-/// ✓✓ on their messages (PROTOCOL §4.5).
+/// Marks a chat read up to the newest message the person has seen, while it is on screen and the
+/// window is visible: the contact's app shows ✓✓ on their messages (PROTOCOL §4.5).
 #[tauri::command]
-async fn mark_read(state: State<'_, App>, root_hex: String) -> Res<()> {
+async fn mark_read(state: State<'_, App>, root_hex: String, message_id: i64) -> Res<()> {
     let node = state.node().await?;
-    if node.core().mark_read(&root_of(&root_hex)?, now()).map_err(plain)? {
+    if node.core().mark_read_to(&root_of(&root_hex)?, message_id, now()).map_err(plain)? {
         node.kick();
     }
     Ok(())
@@ -2472,7 +2478,7 @@ pub fn run() {
             add_loopback,
             accept_contact,
             block_contact,
-            messages,
+            messages_at,
             send_text,
             edit_text,
             delete_message,

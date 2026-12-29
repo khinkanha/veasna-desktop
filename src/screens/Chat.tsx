@@ -14,6 +14,7 @@ import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
 import { Avatar } from "../ui/Avatar";
 import { Badges } from "../ui/Badges";
+import { ChatEnd, ToNewest } from "../ui/ChatEnds";
 import { RichText } from "../ui/RichText";
 import { StatusIcon, tickOf } from "../ui/StatusIcon";
 import { Recorder, VoicePlayer } from "../ui/Voice";
@@ -21,6 +22,7 @@ import { Forward } from "./Forward";
 import { memberLine, nameHue, roleOf, runPlaces, senderName } from "../lib/group";
 import { MuteButton } from "../ui/Mute";
 import { statusLine, type ContactStatus } from "../lib/status";
+import { answered, createChatPages, endInView } from "../lib/chatPages";
 import { Loads, sideFor, whenNear } from "../lib/lazy";
 import { thumbUrl } from "../lib/media";
 import { MediaFrame } from "../ui/MediaFrame";
@@ -182,7 +184,15 @@ export function Chat(props: {
     const g = group();
     return g ? senderName(g, m) : m.outgoing ? "You" : props.contact.name;
   };
-  const [messages, { refetch }] = createResource(root, (r) => api.messages(r));
+  // Whether the newest message is in view, so that the chat goes on with new ones.
+  let following = true;
+  const [away, setAway] = createSignal(false);
+  const follow = (yes: boolean) => {
+    following = yes;
+    setAway(!yes);
+  };
+  const pages = createChatPages({ root, load: api.messagesAt, place: () => (following ? null : middleInView()) });
+  const messages = () => pages.page()?.messages;
   const shownRows = createMemo(() => rows(messages() ?? []));
   /** Groups: the name on the first message of one person's run, their picture beside the last. */
   const places = createMemo(() => runPlaces(shownRows()));
@@ -256,28 +266,39 @@ export function Chat(props: {
     on(
       () => props.tick,
       () => {
-        refetch();
+        void pages.refresh();
         refetchPinned();
       },
       { defer: true },
     ),
   );
-  // Reading the newest messages keeps the newest in view. Reading older ones, the message at the
-  // top of the window stays where it is when the list is drawn again.
-  let atBottom = true;
-  let reading: { id: string; top: number } | null = null;
-  // Runs before the list is drawn again, so the place is measured in the old one.
-  createComputed(on(messages, () => (reading = atBottom ? null : firstInView()), { defer: true }));
+  // Reading the newest messages keeps the newest in view. Reading older ones, what is on the
+  // screen stays where it is when messages come or go above it.
+  let reading: { id: string; top: number }[] = [];
+  // Runs before the list is drawn again, so the places are measured in the old one.
+  createComputed(on(pages.page, () => (reading = following ? [] : inView()), { defer: true }));
   createEffect(
-    on(messages, () => {
-      const el = reading && list?.querySelector<HTMLElement>(`#${reading.id}`);
-      if (reading && el && list) list.scrollTop += el.getBoundingClientRect().top - reading.top;
-      else requestAnimationFrame(toBottom);
+    on(pages.page, () => {
+      if (following) {
+        requestAnimationFrame(() => {
+          if (following) toBottom();
+          markRead();
+        });
+        return;
+      }
+      requestAnimationFrame(markRead);
+      for (const { id, top } of reading) {
+        const el = list?.querySelector<HTMLElement>(`#${id}`);
+        if (!el || !list) continue;
+        list.scrollTop += el.getBoundingClientRect().top - top;
+        return;
+      }
     }),
   );
   createEffect(
     on(root, (r) => {
-      atBottom = true;
+      follow(true);
+      pages.reset();
       setText(drafts.now(r));
       void drafts.load(r).then((t) => {
         if (stillIn(r) && !editing() && !text()) setText(t);
@@ -341,16 +362,46 @@ export function Chat(props: {
     });
   });
 
-  // Read marks (PROTOCOL §4.5): only while this chat is on screen and the window is in front.
+  /** The newest message, once its lower end is on the screen; null before that. */
+  function newestShown(): number | null {
+    const p = pages.page();
+    const row = shownRows().at(-1);
+    const el = row && list?.querySelector(`#msg-${row.id}`);
+    if (!list || !el || !p || p.more_after) return null;
+    // An album's row shows its items up to the last one.
+    return endInView(el.getBoundingClientRect(), list.getBoundingClientRect()) ? (p.messages.at(-1)?.id ?? null) : null;
+  }
+
+  // Read marks (PROTOCOL §4.5): only while this chat is on screen and the window is in front, and only
+  // up to the newest message that was shown. One that came since then isn't marked.
+  let marked: number | null = null;
   const markRead = () => {
+    const seen = newestShown();
+    if (seen === null || seen === marked) return;
     if (props.contact.state !== "approved" || document.visibilityState !== "visible" || !document.hasFocus()) return;
     if (!messages()?.some((m) => !m.outgoing)) return;
-    api.markRead(root()).then(
+    marked = seen;
+    api.markRead(root(), seen).then(
       () => props.changed(),
-      () => {},
+      // The next look at the chat tries again.
+      () => {
+        if (marked === seen) marked = null;
+      },
     );
   };
-  createEffect(on(messages, () => markRead(), { defer: true }));
+  // A request that is accepted shows the messages that are here already, without a new one.
+  const state = createMemo(() => props.contact.state);
+  createEffect(
+    on(
+      state,
+      () =>
+        requestAnimationFrame(() => {
+          if (following) toBottom();
+          markRead();
+        }),
+      { defer: true },
+    ),
+  );
   onMount(() => {
     window.addEventListener("focus", markRead);
     document.addEventListener("visibilitychange", markRead);
@@ -360,44 +411,85 @@ export function Chat(props: {
     });
   });
 
-  function firstInView() {
-    if (!list) return null;
-    const edge = list.getBoundingClientRect().top;
+  /** The messages on the screen, from the top, and where they are. */
+  function inView(): { id: string; top: number }[] {
+    if (!list) return [];
+    const { top: from, bottom: to } = list.getBoundingClientRect();
+    const seen: { id: string; top: number }[] = [];
     for (const el of list.querySelectorAll<HTMLElement>("li.msg")) {
       const at = el.getBoundingClientRect();
-      if (at.bottom > edge) return { id: el.id, top: at.top };
+      if (at.top >= to) break;
+      if (at.bottom > from) seen.push({ id: el.id, top: at.top });
     }
-    return null;
+    return seen;
+  }
+
+  function middleInView(): number | null {
+    const seen = inView();
+    const mid = seen[seen.length >> 1];
+    return mid ? Number(mid.id.slice("msg-".length)) : null;
   }
 
   function toBottom() {
     if (list) list.scrollTop = list.scrollHeight;
   }
 
-  // Smoothly scroll to a quoted or pinned message and briefly highlight it.
-  const jumpTo = (targetId: number) => {
-    const all = messages() ?? [];
-    const found = all.find((m) => m.id === targetId);
+  /** Shows a message that is in the list and highlights it briefly. */
+  const show = (targetId: number, behavior: ScrollBehavior) => {
+    const found = messages()?.find((m) => m.id === targetId);
     const rowId = found?.album_id ? found.album_id : targetId;
-    const el = list?.querySelector<HTMLElement>(`#msg-${rowId}`);
-    if (!el) {
-      setError("That message is older than the messages currently shown.");
-      return;
-    }
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    list?.querySelector<HTMLElement>(`#msg-${rowId}`)?.scrollIntoView({ behavior, block: "center" });
     setFlashId(rowId);
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => setFlashId(null), 1600);
   };
+  // To a quoted or pinned message. One that isn't loaded comes with the messages around it.
+  const jumpTo = async (targetId: number) => {
+    setError("");
+    if (messages()?.some((m) => m.id === targetId)) {
+      show(targetId, "smooth");
+      return;
+    }
+    const end = await pages.goTo(targetId, () => {
+      follow(false);
+      show(targetId, "instant");
+    });
+    if (end === "gone") setError("That message isn't on this device any more.");
+    if (end === "failed") setError("Couldn't load that message. Try again.");
+  };
+  const toNewest = async () => {
+    follow(true);
+    // The button goes away: on with writing.
+    box?.focus();
+    if (!pages.page()?.more_after) {
+      toBottom();
+      markRead();
+      return;
+    }
+    if ((await pages.refresh()) !== "failed") return;
+    follow(false);
+    setError("Couldn't load newer messages. Try again.");
+  };
 
   // Reading the newest messages: pictures that open keep the bottom in view. Reading older
   // ones: a picture that opens above them doesn't move what is being read.
+  let scrollFrame = 0;
   const onScroll = () => {
-    if (list) atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    if (!list || !pages.page()) return;
+    const below = list.scrollHeight - list.scrollTop - list.clientHeight;
+    const newest = below < 60 && !pages.page()?.more_after;
+    if (newest !== following) follow(newest);
+    scrollFrame ||= requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (!list) return;
+      markRead();
+      pages.scrolled(list.scrollTop, list.scrollHeight - list.scrollTop - list.clientHeight, list.clientHeight);
+    });
   };
+  onCleanup(() => cancelAnimationFrame(scrollFrame));
   const pictureLoaded: Loaded = (el, before) => {
     if (!list) return;
-    if (atBottom) return toBottom();
+    if (following) return toBottom();
     const grew = el.offsetHeight - before;
     if (grew !== 0 && el.getBoundingClientRect().bottom <= list.getBoundingClientRect().top + 1) list.scrollTop += grew;
   };
@@ -417,7 +509,7 @@ export function Chat(props: {
     setError("");
     try {
       await f();
-      refetch();
+      void pages.refresh();
       refetchPinned();
       props.changed();
     } catch (e) {
@@ -581,7 +673,7 @@ export function Chat(props: {
           }
           drafts.sent(r, t);
           if (stillIn(r)) {
-            atBottom = true;
+            follow(true);
             setStaged([]);
             if (text() === t) setText("");
             setReplyTo(null);
@@ -606,7 +698,7 @@ export function Chat(props: {
         if (editing() === ed) stopEditing();
         return;
       }
-      atBottom = true;
+      follow(true);
       if (text() === t) setText("");
       setReplyTo(null);
     });
@@ -623,7 +715,7 @@ export function Chat(props: {
       await api.sendSticker(r, s, reply);
       if (same) drafts.sent(r, t);
       if (!stillIn(r)) return;
-      atBottom = true;
+      follow(true);
       setReplyTo(null);
       if (same && text() === t) setText("");
     });
@@ -673,7 +765,7 @@ export function Chat(props: {
     void api.resumeTransfer(sha);
   };
 
-  const byId = (id: number | null) => (id == null ? undefined : messages()?.find((m) => m.id === id));
+  const byId = (id: number | null) => answered(pages.page(), id);
 
   return (
     <div class="chat-shell" classList={{ "is-dragging": dragging() }}>
@@ -713,7 +805,7 @@ export function Chat(props: {
             <button
               type="button"
               class="pin-jump"
-              onClick={() => jumpTo(ap().message.id)}
+              onClick={() => void jumpTo(ap().message.id)}
               title="Jump to pinned message"
             >
               <span class="pin-label">
@@ -785,11 +877,13 @@ export function Chat(props: {
           ref={list}
           onScroll={onScroll}
           aria-label={group() ? `Messages in ${props.contact.name}` : `Messages with ${props.contact.name}`}
-          aria-live="polite"
+          /* Older messages that are loaded aren't news to read out. */
+          aria-live={away() ? "off" : "polite"}
         >
           <Show when={messages()?.length === 0}>
             <li class="empty muted">No messages yet. Say hello.</li>
           </Show>
+          <ChatEnd pages={pages} end="older" />
           <For each={shownRows()}>
             {(m, i) => (
               <li
@@ -820,7 +914,7 @@ export function Chat(props: {
                       type="button"
                       class="quote"
                       aria-label={`Jump to quoted message: ${snippetOf(q())}`}
-                      onClick={() => jumpTo(q().id)}
+                      onClick={() => void jumpTo(q().id)}
                     >
                       {snippetOf(q())}
                     </button>
@@ -835,6 +929,7 @@ export function Chat(props: {
                         <Body
                           m={m}
                           root={root()}
+                          tick={props.tick}
                           save={saveAs}
                           loaded={pictureLoaded}
                           transfers={transfers()}
@@ -842,7 +937,7 @@ export function Chat(props: {
                           onRetryTransfer={retryTransfer}
                           openPack={(st) => setPackSheet({ src: st.src, pack: st.pack, relays: st.relays })}
                           changed={() => {
-                            refetch();
+                            void pages.refresh();
                             props.changed();
                           }}
                         />
@@ -958,7 +1053,13 @@ export function Chat(props: {
               </li>
             )}
           </For>
+          <ChatEnd pages={pages} end="newer" />
         </ol>
+        <Show when={away()}>
+          <div class="to-newest-place">
+            <ToNewest go={() => void toNewest()} />
+          </div>
+        </Show>
 
         <Show when={dragging()}>
           <div class="drop-overlay" aria-live="polite">
@@ -1298,10 +1399,11 @@ function Body(props: {
   onRetryTransfer: (sha: string) => void;
   openPack: (s: Sticker) => void;
   changed: () => void;
+  tick: number;
 }) {
   return (
     <Show when={props.m.sticker} fallback={<MessageBody {...props} />}>
-      {(st) => <StickerBubble sticker={st()} onOpenPack={(s) => props.openPack(s)} />}
+      {(st) => <StickerBubble sticker={st()} tick={props.tick} onOpenPack={(s) => props.openPack(s)} />}
     </Show>
   );
 }

@@ -1,6 +1,6 @@
 // Stickers (veasna-core PROTOCOL §5.6): the sticker in a message, the sticker panel by the message
 // box and the pack sheet (look at a pack, send from it, add or remove it).
-import { For, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Sticker } from "../api";
 import {
@@ -25,8 +25,10 @@ import {
 } from "./data";
 
 /** One sticker picture: its checked file, or its emoji while there is none. */
-export function StickerImage(props: { sticker: Sticker; size?: "message" | "cell" }) {
-  const [url] = createResource(() => props.sticker, stickerUrl);
+export function StickerImage(props: { sticker: Sticker; size?: "message" | "cell"; tick?: number }) {
+  const [url, { refetch }] = createResource(() => props.sticker, stickerUrl);
+  // Its row stays when something changes, so a picture that couldn't be had is asked for again here.
+  createEffect(on(() => props.tick, () => !url.loading && !url() && void refetch(), { defer: true }));
   return (
     <Show
       when={url()}
@@ -53,7 +55,7 @@ export function StickerImage(props: { sticker: Sticker; size?: "message" | "cell
 }
 
 /** A sticker message: the picture alone, 160 px; activating it opens its pack. */
-export function StickerBubble(props: { sticker: Sticker; onOpenPack: (s: Sticker) => void }) {
+export function StickerBubble(props: { sticker: Sticker; tick: number; onOpenPack: (s: Sticker) => void }) {
   return (
     <button
       type="button"
@@ -62,7 +64,7 @@ export function StickerBubble(props: { sticker: Sticker; onOpenPack: (s: Sticker
       title="Show this sticker's pack"
       onClick={() => props.onOpenPack(props.sticker)}
     >
-      <StickerImage sticker={props.sticker} />
+      <StickerImage sticker={props.sticker} tick={props.tick} />
     </button>
   );
 }
