@@ -1,10 +1,11 @@
 // Own devices: linking this computer to an account another device has, and, on a device that
 // has the account, the list of its devices and linking a new one (PROTOCOL §8).
-import { createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, errorText, type LinkAsk, type LinkCheck, type LinkShow, type OwnDevice } from "../api";
 import { codeComplete, countdown, formatCode } from "../lib/code";
 import { CameraScanner } from "./CameraScanner";
+import type { GroupsQuestion } from "../lib/groupsQuestion";
 
 /** The 4 pictures both devices show, each with its name, so anyone can compare them aloud. */
 export function CheckPictures(props: { check: LinkCheck }) {
@@ -173,15 +174,24 @@ export function LinkThisComputer(props: { back: () => void; done: () => void }) 
   );
 }
 
-function since(ms: number): string {
+export function since(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 }
 
 const KINDS = { android: "Android phone or tablet", ios: "iPhone or iPad", computer: "Computer", "": "Another device" };
 
-function nameOf(d: OwnDevice): string {
+export function nameOf(d: OwnDevice): string {
   return d.this ? "This computer" : d.name || KINDS[d.kind];
 }
+
+/** What to say after the person said yes: the messages come when the two devices meet. */
+export function givenText(devices: OwnDevice[]): string {
+  const who = devices.length === 1 ? nameOf(devices[0]!) : "They";
+  return `${who} will get your older group messages once both devices are online.`;
+}
+
+/** On a device whose older group messages wait. Also above its chats. */
+export const GROUPS_WAIT = "Older group messages wait for a tap on another of your devices.";
 
 /** What tells one device from another: when it joined and when it was last heard from. */
 function about(d: OwnDevice): string {
@@ -190,8 +200,13 @@ function about(d: OwnDevice): string {
   return `Joined ${since(d.since_ms)} · ${seen ? `last heard from ${seen}` : "not heard from yet"}`;
 }
 
+/** Settings opens at the list of devices, with the question whether to remove this one. */
+export interface DevicesAt {
+  remove?: string | undefined;
+}
+
 /** Settings → Your devices: the list, and linking a new one. */
-export function DevicesSection(props: { tick: number }) {
+export function DevicesSection(props: { tick: number; at?: DevicesAt; question: GroupsQuestion }) {
   const [devices, { refetch }] = createResource(() => props.tick, () => api.ownDevices());
   const [step, setStep] = createSignal<"list" | "type" | "ask" | "done">("list");
   const [typed, setTyped] = createSignal("");
@@ -206,7 +221,34 @@ export function DevicesSection(props: { tick: number }) {
 
   const [removing, setRemoving] = createSignal<OwnDevice | null>(null);
   const [removed, setRemoved] = createSignal("");
+  let title: HTMLHeadingElement | undefined;
 
+  // Opened from a question above the chats: go to the list, and ask about removing that device.
+  let opened: DevicesAt | undefined;
+  createEffect(() => {
+    const at = props.at;
+    if (!at || at === opened || devices.error) return;
+    const list = devices();
+    if (!list) return;
+    opened = at;
+    setRemoving(list.find((d) => !d.this && d.id === at.remove) ?? null);
+    title?.focus();
+  });
+
+  const giveGroups = async (d: OwnDevice) => {
+    setError("");
+    setRemoved("");
+    setBusy(true);
+    try {
+      await props.question.approve([d.id]);
+      setRemoved(givenText([d]));
+      void refetch();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const remove = async (d: OwnDevice) => {
     setError("");
@@ -221,6 +263,7 @@ export function DevicesSection(props: { tick: number }) {
       );
       setRemoving(null);
       void refetch();
+      void props.question.read().catch(() => undefined);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -292,52 +335,81 @@ export function DevicesSection(props: { tick: number }) {
 
   return (
     <section class="section" aria-labelledby="devices-title">
-      <h3 id="devices-title">Your devices</h3>
+      <h3 id="devices-title" ref={title} tabIndex={-1}>
+        Your devices
+      </h3>
       <Show when={devices()} fallback={<p class="muted">{devices.error ? errorText(devices.error) : "Loading…"}</p>}>
         {(list) => (
-          <ul class="device-list">
-            <For each={list()}>
-              {(d) => (
-                <li>
-                  <span class="device-name">{nameOf(d)}</span>
-                  <span class="muted">{about(d)}</span>
-                  <Show when={!d.this && removing()?.id !== d.id}>
-                    <button
-                      type="button"
-                      disabled={busy()}
-                      aria-label={`Remove ${nameOf(d)}, ${about(d)}`}
-                      onClick={() => {
-                        setRemoved("");
-                        setRemoving(d);
-                      }}
+          <>
+            <Show when={list().some((d) => !d.this)}>
+              <p class="hint">If you don't know a device here, press Remove. It says what to do before anything is removed.</p>
+            </Show>
+            <ul class="device-list">
+              <For each={list()}>
+                {(d) => (
+                  <li>
+                    <span class="device-name">{nameOf(d)}</span>
+                    <span class="muted">{about(d)}</span>
+                    <Show
+                      when={!d.this}
+                      fallback={
+                        <Show when={props.question.groupsWait()}>
+                          <span class="muted device-groups">{GROUPS_WAIT}</span>
+                        </Show>
+                      }
                     >
-                      Remove
-                    </button>
-                  </Show>
-                  <Show when={removing()?.id === d.id}>
-                    <div class="warning" role="alert">
-                      <p>
-                        <strong>Remove this device?</strong> Your contacts, groups and other devices stop writing to it,
-                        and Veasna Lite closes on it when it is next online. Messages already on it stay there.
-                      </p>
-                      <p>
-                        If someone may have used it unlocked, removing isn't enough: they could add it again. Then make a
-                        new account and tell your contacts.
-                      </p>
-                      <div class="row wrap">
-                        <button type="button" class="danger" disabled={busy()} onClick={() => void remove(d)}>
-                          {busy() ? "Removing…" : "Remove device"}
-                        </button>
-                        <button type="button" disabled={busy()} onClick={() => setRemoving(null)}>
-                          Cancel
-                        </button>
+                      <span class="muted device-groups">
+                        {d.groups ? "Gets older group messages from here" : "Doesn't get older group messages from here yet"}
+                      </span>
+                    </Show>
+                    <Show when={!d.this && !d.groups && removing()?.id !== d.id}>
+                      <button
+                        type="button"
+                        disabled={busy()}
+                        aria-label={`Give older group messages to ${nameOf(d)}`}
+                        onClick={() => void giveGroups(d)}
+                      >
+                        Give older group messages
+                      </button>
+                    </Show>
+                    <Show when={!d.this && removing()?.id !== d.id}>
+                      <button
+                        type="button"
+                        disabled={busy()}
+                        aria-label={`Remove ${nameOf(d)}, ${about(d)}`}
+                        onClick={() => {
+                          setRemoved("");
+                          setRemoving(d);
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </Show>
+                    <Show when={removing()?.id === d.id}>
+                      <div class="warning" role="alert">
+                        <p>
+                          <strong>Remove this device?</strong> Your contacts, groups and other devices stop writing to it,
+                          and Veasna Lite closes on it when it is next online. Messages already on it stay there.
+                        </p>
+                        <p>
+                          If you don't know this device, or someone may have used it unlocked, removing isn't enough: they
+                          could add one again. Then make a new account and tell your contacts.
+                        </p>
+                        <div class="row wrap">
+                          <button type="button" class="danger" disabled={busy()} onClick={() => void remove(d)}>
+                            {busy() ? "Removing…" : "Remove device"}
+                          </button>
+                          <button type="button" disabled={busy()} onClick={() => setRemoving(null)}>
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </>
         )}
       </Show>
       <p role="status">{removed()}</p>

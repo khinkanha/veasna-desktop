@@ -8,6 +8,8 @@
 - **Go to any quoted or pinned message.** A press goes there, however old the message is, and you can read on from there in both directions.
 - **Search finds messages in groups too**, with the group and who wrote it. A press on a message opens the chat right there, and you can read on from it in both directions.
 - **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
+- **Older group messages on a new device.** A device you link gets your groups with their older messages by itself. For one set up from your 24 words, Veasna Lite asks once on a device you already use: *Yes, give them*, *Not now* or *This isn't mine*. You can also do it later under *Your devices*, which now shows which devices get them. Contacts, 1:1 chats and new group messages come to such a device without the question. Both devices need this version.
+- **Look through your devices.** If your account is already on several devices, the app shows them once after this update, so you can see whether you know them all.
 
 ### Improved
 
