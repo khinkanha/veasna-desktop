@@ -66,6 +66,11 @@ fn plain(e: veasna_core::Error) -> String {
         }
         E::NoAccount => "There is no account on this computer yet.".into(),
         E::AccountExists => "There is already an account on this computer.".into(),
+        E::AskAboutDevices(_) => "First answer whether the device this group came from is yours.".into(),
+        E::GroupNotConfirmed => {
+            "You can read this group but not write in it: you said the device it came from isn't yours."
+                .into()
+        }
         other => format!("Something went wrong: {other}."),
     }
 }
@@ -1141,6 +1146,61 @@ async fn devices_not_now(state: State<'_, App>, ids: Vec<String>) -> Res<()> {
     for id in &ids {
         node.core().groups_not_now(&root_of(id)?).map_err(plain)?;
     }
+    Ok(())
+}
+
+/// A device to ask about before something is sent in a group it gave (PROTOCOL §7.2.4).
+#[derive(Serialize)]
+struct AskedDevice {
+    id: String,
+    name: String,
+    kind: String,
+    added_ms: i64,
+    removed: bool,
+    said_no: bool,
+}
+
+#[derive(Serialize)]
+struct GroupQuestion {
+    devices: Vec<AskedDevice>,
+    /// They say different things about the group.
+    disagree: bool,
+    /// They changed a group that others brought.
+    changed: bool,
+    /// Ask when the group is opened.
+    waits: bool,
+}
+
+/// Asked before anything is sent in a group: `None` when nothing stands in the way.
+#[tauri::command]
+async fn group_question(state: State<'_, App>, uid_hex: String) -> Res<Option<GroupQuestion>> {
+    let node = state.node().await?;
+    let names = Settings::load(&state.data_dir()).device_names;
+    let q = node.core().group_question(&root_of(&uid_hex)?).map_err(plain)?;
+    Ok(q.map(|q| GroupQuestion {
+        devices: q
+            .devices
+            .into_iter()
+            .map(|d| AskedDevice {
+                name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
+                id: d.device_hex,
+                kind: d.kind,
+                added_ms: d.added_ms,
+                removed: d.removed,
+                said_no: d.said_no,
+            })
+            .collect(),
+        disagree: q.disagree,
+        changed: q.changed,
+        waits: q.waits,
+    }))
+}
+
+/// The person's answer about such a device. A no changes nothing else.
+#[tauri::command]
+async fn answer_group_device(state: State<'_, App>, id: String, yes: bool) -> Res<()> {
+    let node = state.node().await?;
+    node.answer_group_device(&root_of(&id)?, yes).map_err(plain)?;
     Ok(())
 }
 
@@ -2532,6 +2592,8 @@ pub fn run() {
             devices_waiting_for_groups,
             approve_devices_for_groups,
             devices_not_now,
+            group_question,
+            answer_group_device,
             groups_wait,
             devices_check_due,
             devices_checked,

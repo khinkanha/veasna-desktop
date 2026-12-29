@@ -9,12 +9,14 @@ import { albumLabel, albumOf, columns, rows } from "../lib/album";
 import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
 import { directNote, onItsWay } from "../lib/files";
+import { createFirstWriting } from "../lib/firstWriting";
 import { oneLine } from "../lib/markdown";
 import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
 import { Avatar } from "../ui/Avatar";
 import { Badges } from "../ui/Badges";
 import { ChatEnd, ToNewest } from "../ui/ChatEnds";
+import { FirstWritingCard } from "../ui/FirstWriting";
 import { RichText } from "../ui/RichText";
 import { StatusIcon, tickOf } from "../ui/StatusIcon";
 import { Recorder, VoicePlayer } from "../ui/Voice";
@@ -163,6 +165,10 @@ export function Chat(props: {
   openProfile: () => void;
   /** Opens a group member's profile (their name or picture above or beside a message). */
   openPerson?: (rootHex: string) => void;
+  /** Opens the list of devices, with the question whether to remove this one. */
+  openDevices: (remove?: string) => void;
+  /** Says that something recorded or picked here is gone, unsent. */
+  unsent: (text: string) => void;
 }) {
   // The contact is a new object after every refresh. What starts over with another chat follows
   // this value, which changes only then.
@@ -357,7 +363,7 @@ export function Chat(props: {
     void getCurrentWebview()
       // eslint-disable-next-line solid/reactivity
       .onDragDropEvent((ev) => {
-        if (props.contact.state !== "approved" || group()?.left) return;
+        if (props.contact.state !== "approved" || group()?.left || first.closed()) return;
         const p = ev.payload;
         if (p.type === "enter" || p.type === "over") {
           setDragging(true);
@@ -542,6 +548,32 @@ export function Chat(props: {
     }
   };
 
+  // In a group that came only from a device this computer doesn't know, nothing is sent before the
+  // person has said whether it is theirs (PROTOCOL §7.2.4).
+  let waitsFor = "";
+  const first = createFirstWriting(
+    (remove) => props.openDevices(remove),
+    (names) => props.unsent(`Not sent to ${waitsFor}: ${names.join(", ")}.`),
+  );
+  onCleanup(() => void first.look(null));
+  const isGroup = createMemo(() => !!group() && !group()!.left);
+  createEffect(
+    on([root, isGroup, () => props.tick], ([r, yes]) => {
+      first.look(yes ? r : null).catch(() => undefined);
+    }),
+  );
+  /** Does something that sends to this chat, after that question if there is one. `name`: what it is called,
+   *  when it can't be seen in the chat while it waits. */
+  const sends = (key: string, act: () => unknown, name?: string) => {
+    if (!isGroup()) return void act();
+    const r = root();
+    if (name) waitsFor = group()?.title || "a group";
+    setError("");
+    first.before(r, key, act, name).catch((e: unknown) => {
+      if (stillIn(r)) setError(errorText(e));
+    });
+  };
+
   function clearStaged() {
     for (const item of staged()) {
       if (item.kind === "blob" && item.thumb_url?.startsWith("blob:")) {
@@ -659,6 +691,17 @@ export function Chat(props: {
 
   const send = (e?: Event) => {
     e?.preventDefault();
+    if (sending() || (!text().trim() && staged().length === 0)) return;
+    const was = editing();
+    // After the answer it sends what is in the message box then, unless that is another message by now.
+    // eslint-disable-next-line solid/reactivity -- runs after the answer and reads what is there then
+    sends("message", () => {
+      if (editing() !== was) return;
+      sendNow();
+      box?.focus();
+    });
+  };
+  const sendNow = () => {
     if (sending()) return;
     const t = text();
     const items = staged();
@@ -730,11 +773,14 @@ export function Chat(props: {
   };
 
   const sendSticker = (s: Sticker) => {
+    setStickersOpen(false);
+    sends(`sticker ${s.src} ${s.pack} ${s.id}`, () => sendStickerNow(s), "a sticker");
+  };
+  const sendStickerNow = (s: Sticker) => {
     const r = root();
     const reply = replyTo()?.id ?? null;
     const t = text();
     const same = singleEmoji(t) === s.emoji;
-    setStickersOpen(false);
     // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       await api.sendSticker(r, s, reply);
@@ -1029,7 +1075,7 @@ export function Chat(props: {
                         <button
                           onClick={() => {
                             setActionsFor(null);
-                            void run(() => api.react(root(), m.env_id, r));
+                            sends(`react ${m.env_id} ${r}`, () => run(() => api.react(root(), m.env_id, r)), `the reaction ${r}`);
                           }}
                           aria-label={`React with ${r}`}
                         >
@@ -1065,9 +1111,11 @@ export function Chat(props: {
                         onClick={() => {
                           setActionsFor(null);
                           const all = albumOf(messages() ?? [], m);
-                          void run(async () => {
-                            for (const x of all) await api.deleteMessage(root(), x.env_id);
-                          });
+                          sends(`delete ${m.env_id}`, () =>
+                            run(async () => {
+                              for (const x of all) await api.deleteMessage(root(), x.env_id);
+                            }),
+                          );
                         }}
                       >
                         {m.album_id ? "Delete album" : "Delete"}
@@ -1098,6 +1146,7 @@ export function Chat(props: {
             <Forward
               message={m()}
               contacts={props.contacts}
+              openDevices={(remove) => props.openDevices(remove)}
               close={(sent) => {
                 setForwarding(null);
                 if (sent) props.changed();
@@ -1206,7 +1255,12 @@ export function Chat(props: {
             send={(r) => {
               const to = root();
               setRecording(false);
-              void run(() => api.sendVoice(to, r.audioB64, r.mimeType, r.durationMs, r.levels));
+              sends(
+                `voice ${Date.now()}`,
+                // eslint-disable-next-line solid/reactivity -- runs after the answer, with the chat of the recording
+                () => run(() => api.sendVoice(to, r.audioB64, r.mimeType, r.durationMs, r.levels)),
+                "a voice message",
+              );
             }}
             cancel={() => {
               setRecording(false);
@@ -1221,7 +1275,8 @@ export function Chat(props: {
         <Show when={group()?.left}>
           <p class="muted status-line">You left this group, so you can't write here.</p>
         </Show>
-        <Show when={!recording() && !group()?.left}>
+        <FirstWritingCard first={first} />
+        <Show when={!recording() && !group()?.left && !first.closed()}>
           <div class="composer-wrap">
             <Show when={stickersOpen()}>
               <StickerPicker
@@ -1300,11 +1355,13 @@ export function Chat(props: {
                   class="icon"
                   aria-label="Record a voice message"
                   title="Record a voice message"
-                  onClick={() => {
-                    setError("");
-                    setReplyTo(null);
-                    setRecording(true);
-                  }}
+                  onClick={() =>
+                    sends("record", () => {
+                      setError("");
+                      setReplyTo(null);
+                      setRecording(true);
+                    })
+                  }
                 >
                   🎤
                 </button>
