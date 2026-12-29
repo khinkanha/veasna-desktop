@@ -39,8 +39,9 @@ export function Forward(props: {
   };
   const what = () => {
     if (props.message.file) return `the file ${props.message.file.file_name}`;
-    const line = oneLine(props.message.text);
-    return `“${cutText(line, 60)}${line.length > 60 ? "…" : ""}”`;
+    const poll = props.message.poll;
+    const line = poll ? poll.question : oneLine(props.message.text);
+    return `${poll ? "the poll " : ""}“${cutText(line, 60)}${line.length > 60 ? "…" : ""}”`;
   };
 
   // First every group that has a question about a device, so that the message goes to all or to none.
@@ -79,6 +80,9 @@ export function Forward(props: {
       <form onSubmit={send}>
         <h2 id="fwd-title">Forward</h2>
         <p class="muted">Send {what()} to:</p>
+        <Show when={props.message.poll}>
+          <p class="hint">Each chat gets a new poll without votes.</p>
+        </Show>
         <Show when={props.contacts.filter((c) => c.state === "approved").length > 6}>
           <label for="fwd-filter" class="visually-hidden">
             Find a contact

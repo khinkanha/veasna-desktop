@@ -48,6 +48,7 @@ export function preview(
     file: { file_name: string } | null;
     voice?: unknown;
     sticker?: unknown;
+    poll?: unknown;
   } | null,
 ): string {
   if (!m) return "";
@@ -56,6 +57,7 @@ export function preview(
   if (m.voice) return `${who}🎤 Voice message`;
   if (m.sticker) return `${who}${m.text.trim()} Sticker`;
   if (m.file) return `${who}📎 ${m.file.file_name}`;
+  if (m.poll) return `${who}Poll: ${cutText(m.text, 80)}`;
   return who + cutText(oneLine(m.text), 80);
 }
 

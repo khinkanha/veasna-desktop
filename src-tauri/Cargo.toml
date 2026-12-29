@@ -18,8 +18,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-veasna-core = { git = "https://github.com/veasna-im/veasna-core", rev = "ada587e0f7d3d024d372b5bea3416a2e7effe575" }
-veasna-proto = { git = "https://github.com/veasna-im/veasna-core", rev = "ada587e0f7d3d024d372b5bea3416a2e7effe575" }
+veasna-core = { git = "https://github.com/veasna-im/veasna-core", rev = "81da639fd11ef0ee437b6dbd9a1738212f0dbfd9" }
+veasna-proto = { git = "https://github.com/veasna-im/veasna-core", rev = "81da639fd11ef0ee437b6dbd9a1738212f0dbfd9" }
 iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

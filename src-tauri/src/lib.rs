@@ -49,6 +49,17 @@ fn plain(e: veasna_core::Error) -> String {
         E::NotAContact => "You can write to this person once they accept your request.".into(),
         E::Blocked => "You blocked this person.".into(),
         E::EmojiInName => "Names can't contain emoji.".into(),
+        E::Invalid("a poll has 2 to 10 answers") => "Write 2 to 10 answers.".into(),
+        E::Invalid("two answers are the same") => "Two answers are the same. Change one of them.".into(),
+        E::Invalid("the question or an answer is too long") => {
+            "Use a shorter question or shorter answers.".into()
+        }
+        E::Invalid("the poll is closed") => "This poll is closed.".into(),
+        E::StillReading => "Older messages are still being read. Try again later.".into(),
+        E::Invalid("this vote can't be changed any more") => "This vote can't be changed any more.".into(),
+        E::Invalid(what) if what.starts_with("more than 200 people voted") => {
+            "More than 200 people voted, so this poll can't be closed.".into()
+        }
         E::Invalid(what) if what.contains("empty") => "Write something first.".into(),
         E::Invalid(what) if what.contains("name") => "Use a shorter name.".into(),
         E::Invalid(what) if what.contains("picture") => {
@@ -208,6 +219,10 @@ async fn start(app: &AppHandle, state: &App, mut core: Core) -> Res<()> {
     let name = core.name().to_string();
     let fp = core.fingerprint();
     let data = state.data_dir();
+    // Until this is said, others are told that this person can't vote yet (PROTOCOL §4.9).
+    if let Err(e) = core.set_shows_polls(true) {
+        tracing::warn!("polls: {e}");
+    }
     let node = Node::start(core, net_config(&data)?).await.map_err(|e| {
         format!("Could not start the network: {e}. Another copy of Veasna Lite may be running.")
     })?;
@@ -351,6 +366,7 @@ fn alert_text(name: &str, m: &Message, text: bool) -> (String, String) {
         _ if m.sticker.is_some() => "Sticker".to_string(),
         (Some(f), true) => format!("Sent a file: {}", f.file_name),
         (Some(_), false) => "Sent a file".to_string(),
+        (None, true) if m.poll.is_some() => format!("Poll: {}", m.text),
         (None, true) => m.text.chars().take(200).collect(),
         (None, false) => "New message".to_string(),
     };
@@ -1440,6 +1456,48 @@ async fn send_text(
     Ok(m)
 }
 
+/// Whether to offer making a poll in this chat (PROTOCOL §4.9).
+#[tauri::command]
+async fn can_show_polls(state: State<'_, App>, root_hex: String) -> Res<bool> {
+    state.node().await?.core().can_show_polls(&root_of(&root_hex)?).map_err(plain)
+}
+
+#[tauri::command]
+async fn create_poll(
+    state: State<'_, App>,
+    root_hex: String,
+    question: String,
+    answers: Vec<String>,
+    several: bool,
+    reply_to: Option<i64>,
+) -> Res<Message> {
+    let node = state.node().await?;
+    let m = node
+        .core()
+        .create_poll(&root_of(&root_hex)?, &question, &answers, several, reply_to, now())
+        .map_err(plain)?;
+    node.kick();
+    Ok(m)
+}
+
+/// Votes by the numbers of the answers from 0; none takes the vote back.
+#[tauri::command]
+async fn vote(state: State<'_, App>, env_id: String, picks: Vec<u32>) -> Res<()> {
+    let node = state.node().await?;
+    node.core().vote(&env_id, &picks, now()).map_err(plain)?;
+    node.kick();
+    Ok(())
+}
+
+/// Closes a poll of ours for good. The window shows the result first.
+#[tauri::command]
+async fn close_poll(state: State<'_, App>, env_id: String) -> Res<()> {
+    let node = state.node().await?;
+    node.core().close_poll(&env_id, now()).map_err(plain)?;
+    node.kick();
+    Ok(())
+}
+
 #[tauri::command]
 async fn edit_text(state: State<'_, App>, root_hex: String, env_id: String, text: String) -> Res<()> {
     if text.trim().is_empty() {
@@ -2075,6 +2133,9 @@ async fn forward(state: State<'_, App>, message_id: i64, to: Vec<String>) -> Res
         if m.file.is_some() {
             // The same blobs and key: no second copy of a big file (§5).
             c.forward_file(message_id, &root, now()).map_err(plain)?;
+        } else if m.poll.is_some() {
+            // A new poll, without the votes (§4.9).
+            c.forward_poll(&m.env_id, &root, now()).map_err(plain)?;
         } else {
             c.send_text(&root, &m.text, None, now()).map_err(plain)?;
         }
@@ -2628,6 +2689,10 @@ pub fn run() {
             block_contact,
             messages_at,
             send_text,
+            can_show_polls,
+            create_poll,
+            vote,
+            close_poll,
             edit_text,
             delete_message,
             react,
@@ -2754,9 +2819,27 @@ mod tests {
             sender_name: String::new(),
             album_id: 0,
             sticker: None,
+            poll: None,
         };
         assert_eq!(alert_text("Dara", &m, false), ("Dara".into(), "New message".into()));
         assert_eq!(alert_text("Dara", &m, true).1, "the secret plan");
+        m.poll = Some(Box::new(veasna_core::Poll {
+            question: m.text.clone(),
+            several: false,
+            answers: Vec::new(),
+            people: 0,
+            closed: false,
+            can_vote: true,
+            can_close: false,
+            my_vote_missing: false,
+            my_vote_differs: false,
+            author_gone: false,
+            includes_left: false,
+            some_cannot_vote: false,
+        }));
+        assert_eq!(alert_text("Dara", &m, false).1, "New message");
+        assert_eq!(alert_text("Dara", &m, true).1, "Poll: the secret plan");
+        m.poll = None;
         m.file = Some(veasna_core::FileInfo {
             file_name: "plan.pdf".into(),
             mime_type: "application/pdf".into(),

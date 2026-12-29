@@ -6,7 +6,7 @@ import { createComputed, createEffect, createMemo, createResource, createSignal,
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { albumLabel, albumOf, columns, rows } from "../lib/album";
-import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
+import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Poll, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
 import { directNote, onItsWay } from "../lib/files";
 import { createFirstWriting } from "../lib/firstWriting";
@@ -27,8 +27,10 @@ import { statusLine, type ContactStatus } from "../lib/status";
 import { answered, createChatPages, endInView } from "../lib/chatPages";
 import { Loads, sideFor, whenNear } from "../lib/lazy";
 import { thumbUrl } from "../lib/media";
+import { keepPollRows } from "../lib/poll";
 import { MediaFrame } from "../ui/MediaFrame";
 import { Player } from "../ui/Player";
+import { PollBody, PollForm } from "../ui/Poll";
 import { PackSheet, StickerBubble, StickerImage, StickerPicker } from "../stickers/Stickers";
 import { builtinPacks, matchStickers, noteRecent, singleEmoji } from "../stickers/data";
 
@@ -149,6 +151,7 @@ function snippetOf(m: Message): string {
   if (m.deleted) return "Message deleted";
   if (m.voice) return "Voice message";
   if (m.sticker) return `${m.text.trim()} Sticker`;
+  if (m.poll) return `Poll: ${m.poll.question}`;
   if (m.text.trim()) return oneLine(m.text);
   if (m.file) return m.file.file_name;
   return "";
@@ -203,7 +206,7 @@ export function Chat(props: {
   };
   const pages = createChatPages({ root, load: api.messagesAt, place: () => (following ? null : middleInView()) });
   const messages = () => pages.page()?.messages;
-  const shownRows = createMemo(() => rows(messages() ?? []));
+  const shownRows = createMemo<Message[]>((old) => keepPollRows(old, rows(messages() ?? [])), []);
   /** Groups: the name on the first message of one person's run, their picture beside the last. */
   const places = createMemo(() => runPlaces(shownRows()));
   /** A member's picture, when they are one of your contacts. */
@@ -241,6 +244,16 @@ export function Chat(props: {
   // The message whose actions (reply, react, pin, edit, delete) are open.
   const [actionsFor, setActionsFor] = createSignal<number | null>(null);
   const [recording, setRecording] = createSignal(false);
+  /** The form for a new poll (PROTOCOL §4.9), offered where the other side can show one. */
+  const [newPoll, setNewPoll] = createSignal(false);
+  const [polls] = createResource(() => [root(), props.tick] as const, async ([id]) => {
+    try {
+      return { id, show: await api.canShowPolls(id) };
+    } catch {
+      return undefined;
+    }
+  });
+  const canPoll = () => polls.latest?.id === root() && polls.latest.show;
   /** The sticker panel by the message box, and a pack open in its sheet (PROTOCOL §5.6). */
   const [stickersOpen, setStickersOpen] = createSignal(false);
   const [packSheet, setPackSheet] = createSignal<{ src: string; pack: string; relays?: string[] } | null>(null);
@@ -320,6 +333,7 @@ export function Chat(props: {
       setError("");
       setForwarding(null);
       setRecording(false);
+      setNewPoll(false);
       setFlashId(null);
       setPinIndex(0);
       clearStaged();
@@ -792,6 +806,16 @@ export function Chat(props: {
     });
   };
 
+  const sendPoll = async (question: string, answers: string[], several: boolean) => {
+    const r = root();
+    await api.createPoll(r, question, answers, several, replyTo()?.id ?? null);
+    props.changed();
+    if (!stillIn(r)) return;
+    follow(true);
+    setReplyTo(null);
+    void pages.refresh();
+  };
+
   const attach = async () => {
     const picked = await open({ multiple: true, directory: false, title: "Send files or photos" });
     if (typeof picked === "string") {
@@ -837,6 +861,8 @@ export function Chat(props: {
   };
 
   const byId = (id: number | null) => answered(pages.page(), id);
+  /** The message as it is now: the row of a poll stays while its ticks and reactions change. */
+  const live = (m: Message) => (m.poll && byId(m.id)) || m;
 
   return (
     <div class="chat-shell" classList={{ "is-dragging": dragging() }}>
@@ -998,6 +1024,13 @@ export function Chat(props: {
                       when={m.album_id ? albumOf(messages() ?? [], m) : null}
                       fallback={
                         <Body
+                          poll={byId(m.id)?.poll ?? m.poll}
+                          // eslint-disable-next-line solid/reactivity -- an event handler
+                          voted={async () => {
+                            await pages.refresh();
+                            props.changed();
+                          }}
+                          sends={sends}
                           m={m}
                           root={root()}
                           tick={props.tick}
@@ -1029,9 +1062,9 @@ export function Chat(props: {
                 >
                   <em class="muted">Message deleted</em>
                 </Show>
-                <Show when={m.reactions.length > 0}>
+                <Show when={live(m).reactions.length > 0}>
                   <div class="reactions" aria-label="Reactions">
-                    <For each={m.reactions}>{([emoji]) => <span>{emoji}</span>}</For>
+                    <For each={live(m).reactions}>{([emoji]) => <span>{emoji}</span>}</For>
                   </div>
                 </Show>
                 <div class="meta">
@@ -1045,7 +1078,7 @@ export function Chat(props: {
                   </Show>
                   <time datetime={new Date(m.hlc_ms).toISOString()}>{messageTime(m.hlc_ms)}</time>
                   <Show when={m.outgoing}>
-                    <StatusIcon state={tickOf(albumOf(messages() ?? [], m).at(-1) ?? m)} />
+                    <StatusIcon state={tickOf(albumOf(messages() ?? [], live(m)).at(-1) ?? m)} />
                   </Show>
                   <Show when={!m.deleted}>
                     <button
@@ -1092,7 +1125,7 @@ export function Chat(props: {
                     >
                       Forward
                     </button>
-                    <Show when={m.outgoing && !m.file}>
+                    <Show when={m.outgoing && !m.file && !m.poll}>
                       <button
                         onClick={() => {
                           setReplyTo(null);
@@ -1141,6 +1174,15 @@ export function Chat(props: {
         </Show>
 
         <Show when={playing()}>{(m) => <Player m={m()} close={() => setPlaying(null)} />}</Show>
+        <Show when={newPoll()}>
+          <PollForm
+            send={sendPoll}
+            close={() => {
+              setNewPoll(false);
+              box?.focus();
+            }}
+          />
+        </Show>
         <Show when={forwarding()}>
           {(m) => (
             <Forward
@@ -1328,6 +1370,24 @@ export function Chat(props: {
             >
               🙂
             </button>
+            <Show when={canPoll()}>
+              <button
+                type="button"
+                class="icon"
+                aria-label="Make a poll"
+                title="Make a poll"
+                disabled={!!editing()}
+                onClick={() =>
+                  // Asked before the form, not when it is filled in.
+                  sends("poll", () => {
+                    setStickersOpen(false);
+                    setNewPoll(true);
+                  })
+                }
+              >
+                📊
+              </button>
+            </Show>
             <label for="composer" class="visually-hidden">
               Message
             </label>
@@ -1481,10 +1541,21 @@ function Body(props: {
   onRetryTransfer: (sha: string) => void;
   openPack: (s: Sticker) => void;
   changed: () => void;
+  /** The poll as it is now: the row of a poll stays while its votes change. */
+  poll: Poll | null | undefined;
+  voted: () => Promise<unknown>;
+  sends: (key: string, act: () => unknown, name?: string) => void;
   tick: number;
 }) {
   return (
-    <Show when={props.m.sticker} fallback={<MessageBody {...props} />}>
+    <Show
+      when={props.m.sticker}
+      fallback={
+        <Show when={props.poll} fallback={<MessageBody {...props} />}>
+          {(p) => <PollBody envId={props.m.env_id} poll={p()} changed={() => props.voted()} sends={(key, act, name) => props.sends(key, act, name)} />}
+        </Show>
+      }
+    >
       {(st) => <StickerBubble sticker={st()} tick={props.tick} onOpenPack={(s) => props.openPack(s)} />}
     </Show>
   );
