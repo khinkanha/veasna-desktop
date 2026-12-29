@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Improved
+
+- **What you type stays.** Text you haven't sent is still there when you come back to a chat. It stays on this device and is gone when the app closes.
+- **No more jumping while you read.** A new message no longer pulls you away from older ones. The chat still follows new messages when you're at the end, and shows what you send.
+- **A message that arrives no longer clears a reply you started**, nor an edit, attached files or a voice message you're recording.
+
 ## 0.0.42 — 2026-12-29
 
 **Security update: please install it on all your devices.** This version has security fixes. We'll publish the details once the update is available for every app.
