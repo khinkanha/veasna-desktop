@@ -6,6 +6,7 @@
 
 - **All your older messages.** Scroll up and older messages load by themselves, back to the start of the chat. What you're reading stays in its place, and *Newest messages* takes you back down.
 - **Go to any quoted or pinned message.** A press goes there, however old the message is, and you can read on from there in both directions.
+- **Search finds messages in groups too**, with the group and who wrote it. A press on a message opens the chat right there, and you can read on from it in both directions.
 - **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
 
 ### Improved

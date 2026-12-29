@@ -80,6 +80,7 @@ describe("reading a long chat", () => {
   it("goes up to the start and back to the newest, and stays small", async () => {
     const { it: c, pages, ends, quiet } = chat(1000);
     pages.reset();
+    void pages.refresh();
     await quiet();
     expect(ends()).toEqual([801, 1000]);
     for (const at of [820, 690, 560, 430, 300, 170, 40]) {
@@ -100,6 +101,7 @@ describe("reading a long chat", () => {
   it("stays where the person reads when new messages come", async () => {
     const { it: c, pages, ends, quiet } = chat(1000);
     pages.reset();
+    void pages.refresh();
     await quiet();
     c.place = 500;
     for (let i = 0; i < 50; i++) {
@@ -115,6 +117,7 @@ describe("reading a long chat", () => {
   it("asks once per place, not at every step of the scroll", async () => {
     const { it: c, pages, quiet } = chat(1000);
     pages.reset();
+    void pages.refresh();
     await quiet();
     c.place = 820;
     for (let i = 0; i < 20; i++) pages.scrolled(100, 5000, 600);
@@ -127,6 +130,7 @@ describe("reading a long chat", () => {
   it("goes to a message before anything else is read, and says when it is gone", async () => {
     const { it: c, pages, ends, quiet } = chat(1000);
     pages.reset();
+    void pages.refresh();
     await quiet();
     const going = pages.goTo(300, () => (c.place = 300));
     pages.refresh();
@@ -137,9 +141,19 @@ describe("reading a long chat", () => {
     expect(ends()).toEqual([150, 450]);
   });
 
+  it("starts at a message without reading the newest first", async () => {
+    const { it: c, pages, ends, quiet } = chat(1000);
+    pages.reset();
+    expect(await pages.goTo(300, () => (c.place = 300))).toBe("here");
+    await quiet();
+    expect(c.asked).toEqual([300]);
+    expect(ends()).toEqual([150, 450]);
+  });
+
   it("offers to try again after a failure, and doesn't try by itself", async () => {
     const { it: c, pages, ends, quiet } = chat(1000);
     pages.reset();
+    void pages.refresh();
     await quiet();
     c.broken = true;
     c.place = 820;
@@ -188,8 +202,10 @@ describe("reading a long chat", () => {
   it("never shows one chat's messages in another", async () => {
     const { it: c, pages, quiet } = chat(10);
     pages.reset();
+    void pages.refresh();
     c.root = "b";
     pages.reset();
+    void pages.refresh();
     expect(pages.page()).toBeUndefined();
     await quiet();
     expect(c.asked).toEqual([null]);

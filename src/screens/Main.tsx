@@ -22,7 +22,7 @@ import { groupChat, groupPreviewParts } from "../lib/group";
 import { readAhead } from "../lib/wallCache";
 
 type View =
-  | { kind: "chat"; root: string }
+  | { kind: "chat"; root: string; at?: { id: number } }
   | { kind: "profile"; root: string; from?: string }
   | { kind: "add" }
   | { kind: "link" }
@@ -165,7 +165,7 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
             </div>
           </section>
         </Show>
-        <Search contacts={contacts() ?? []} tick={tick()} open={(r) => setView({ kind: "chat", root: r })} searching={setSearching} />
+        <Search contacts={contacts() ?? []} tick={tick()} open={(r, at) => setView({ kind: "chat", root: r, at: at === undefined ? undefined : { id: at } })} searching={setSearching} />
         <div class="list" role="presentation" hidden={searching()}>
           <Invites items={invites() ?? []} contacts={contacts() ?? []} answered={(uid, joined) => {
             refetch();
@@ -217,6 +217,7 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
             {(c) => (
               <Chat
                 contact={c()}
+                at={(view() as { at?: { id: number } }).at}
                 contacts={contacts() ?? []}
                 tick={tick()}
                 back={() => setView({ kind: "none" })}

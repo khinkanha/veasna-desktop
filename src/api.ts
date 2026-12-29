@@ -101,8 +101,13 @@ export interface FilePreview {
 }
 
 export interface SearchHit {
+  /** The contact, or the group's uid. */
   root_hex: string;
+  /** The contact's name or the group's title. */
   name: string;
+  group: boolean;
+  /** In a group: who wrote it. Empty when the name isn't known, and for our own messages. */
+  sender: string;
   message: Message;
 }
 

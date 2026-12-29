@@ -154,6 +154,8 @@ function snippetOf(m: Message): string {
 
 export function Chat(props: {
   contact: Contact;
+  /** Opens the chat at this message, one that was found. A new object each time. */
+  at?: { id: number };
   contacts: Contact[];
   tick: number;
   back: () => void;
@@ -186,6 +188,8 @@ export function Chat(props: {
   };
   // Whether the newest message is in view, so that the chat goes on with new ones.
   let following = true;
+  /** The message found that this chat was last opened at. */
+  let wentTo: { id: number } | undefined;
   const [away, setAway] = createSignal(false);
   const follow = (yes: boolean) => {
     following = yes;
@@ -297,8 +301,10 @@ export function Chat(props: {
   );
   createEffect(
     on(root, (r) => {
-      follow(true);
       pages.reset();
+      wentTo = props.at;
+      follow(!wentTo);
+      if (!wentTo) void pages.refresh();
       setText(drafts.now(r));
       void drafts.load(r).then((t) => {
         if (stillIn(r) && !editing() && !text()) setText(t);
@@ -311,7 +317,20 @@ export function Chat(props: {
       setFlashId(null);
       setPinIndex(0);
       clearStaged();
+      if (wentTo) void jumpTo(wentTo.id);
     }),
+  );
+  // Another message found in the chat that is open.
+  createEffect(
+    on(
+      () => props.at,
+      (at) => {
+        if (!at || at === wentTo) return;
+        wentTo = at;
+        void jumpTo(at.id);
+      },
+      { defer: true },
+    ),
   );
 
   // Live file transfer progress and cancellation events.
@@ -443,19 +462,25 @@ export function Chat(props: {
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => setFlashId(null), 1600);
   };
-  // To a quoted or pinned message. One that isn't loaded comes with the messages around it.
+  // To a quoted, pinned or found message. One that isn't loaded comes with the messages around it.
   const jumpTo = async (targetId: number) => {
     setError("");
     if (messages()?.some((m) => m.id === targetId)) {
       show(targetId, "smooth");
       return;
     }
+    const empty = !pages.page();
     const end = await pages.goTo(targetId, () => {
       follow(false);
       show(targetId, "instant");
     });
     if (end === "gone") setError("That message isn't on this device any more.");
     if (end === "failed") setError("Couldn't load that message. Try again.");
+    // The chat was to open there: then at its newest message.
+    if (empty && (end === "gone" || end === "failed")) {
+      follow(true);
+      void pages.refresh();
+    }
   };
   const toNewest = async () => {
     follow(true);
@@ -1055,7 +1080,7 @@ export function Chat(props: {
           </For>
           <ChatEnd pages={pages} end="newer" />
         </ol>
-        <Show when={away()}>
+        <Show when={away() && pages.page()}>
           <div class="to-newest-place">
             <ToNewest go={() => void toNewest()} />
           </div>

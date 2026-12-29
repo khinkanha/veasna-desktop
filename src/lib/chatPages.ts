@@ -116,14 +116,13 @@ export function createChatPages(o: {
     /** The last request didn't work. */
     failed,
     refresh,
-    /** Another chat, or the same one opened again: starts at its newest messages. */
+    /** Another chat, or the same one opened again: nothing is loaded yet. `refresh` or `goTo` says where it starts. */
     reset: () => {
       visit++;
       refreshing = null;
       around = null;
       setFailed(false);
       setPage(undefined);
-      void refresh();
     },
     /** Goes to the part around a message. `there` runs once it is drawn, before anything else is read. */
     goTo: (id: number, there: () => void): Promise<Asked> => {
