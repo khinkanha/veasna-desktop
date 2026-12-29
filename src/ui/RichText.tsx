@@ -1,8 +1,8 @@
 // Renders chat message text with Markdown formatting, spoilers, clickable links and
 // privacy-first link previews (never uses innerHTML).
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { api, errorText, type LinkPreview } from "../api";
-import { extractUrls, parseMarkdown, type InlineToken } from "../lib/markdown";
+import { HIDDEN_TEXT, linksIn, parseMarkdown, type BlockToken, type InlineToken } from "../lib/markdown";
 import { autoPreviews } from "../lib/previews";
 
 const previewCache = new Map<string, LinkPreview | "error">;
@@ -27,22 +27,50 @@ function schedule(job: () => Promise<void>) {
   else waiting.push(run);
 }
 
+type Item = Extract<BlockToken, { kind: "item" }>;
+type View = Exclude<BlockToken, Item> | { kind: "list"; items: Item[] };
+
+/** Puts the list lines that follow each other into one list. */
+function withLists(blocks: BlockToken[]): View[] {
+  const out: View[] = [];
+  for (const b of blocks) {
+    const last = out[out.length - 1];
+    if (b.kind !== "item") out.push(b);
+    else if (last?.kind === "list") last.items.push(b);
+    else out.push({ kind: "list", items: [b] });
+  }
+  return out;
+}
+
 export function RichText(props: { text: string }) {
   const blocks = createMemo(() => parseMarkdown(props.text));
-  const firstUrl = createMemo(() => extractUrls(props.text)[0] ?? null);
+  const views = createMemo(() => withLists(blocks()));
+  const firstUrl = createMemo(() => linksIn(blocks())[0] ?? null);
 
   return (
     <div class="rich-text">
-      <For each={blocks()}>
-        {(b) => (
+      <For each={views()}>
+        {(b, i) => (
           <Switch>
             <Match when={b.kind === "codeblock" && b}>
               {(cb) => <CodeBlock lang={cb().lang} code={cb().code} />}
             </Match>
+            <Match when={b.kind === "heading" && b}>
+              {(h) => (
+                // Under the chat's own headings, so level one starts at three.
+                <div role="heading" aria-level={h().level + 2} class={`rich-heading rich-heading-${h().level}`}>
+                  <InlineList tokens={h().tokens} />
+                </div>
+              )}
+            </Match>
+            <Match when={b.kind === "list" && b}>{(l) => <List items={l().items} />}</Match>
             <Match when={b.kind === "paragraph" && b}>
               {(p) => (
                 <div class="rich-para">
                   <InlineList tokens={p().tokens} />
+                  <Show when={i() < views().length - 1 && endsWithEmptyLine(p().tokens)}>
+                    <br />
+                  </Show>
                 </div>
               )}
             </Match>
@@ -52,6 +80,38 @@ export function RichText(props: { text: string }) {
       <Show when={firstUrl()}>
         {(url) => <LinkPreviewBox url={url()} />}
       </Show>
+    </div>
+  );
+}
+
+/** The browser gives an empty line at the end of a paragraph no height by itself. */
+function endsWithEmptyLine(tokens: InlineToken[]): boolean {
+  const last = tokens[tokens.length - 1];
+  return !last || (last.kind === "text" && last.text.endsWith("\n"));
+}
+
+function List(props: { items: Item[] }) {
+  return (
+    <div role="list" class="rich-list">
+      <For each={props.items}>
+        {(it) => (
+          <div role="listitem" aria-level={it.level} class="rich-item" classList={{ "rich-item-inner": it.level === 2 }}>
+            <Show
+              when={it.marker.endsWith(".")}
+              fallback={
+                <span class="rich-marker" aria-hidden="true">
+                  {it.level === 1 ? "•" : "◦"}
+                </span>
+              }
+            >
+              <span class="rich-marker">{it.marker} </span>
+            </Show>
+            <span class="rich-item-text">
+              <InlineList tokens={it.tokens} />
+            </span>
+          </div>
+        )}
+      </For>
     </div>
   );
 }
@@ -107,52 +167,93 @@ function InlineList(props: { tokens: InlineToken[] }) {
   );
 }
 
+/** Words that stay covered until they are clicked. One button all the time, so the focus stays on it. */
 function Spoiler(props: { tokens: InlineToken[] }) {
-  const [shown, setShown] = createSignal(false);
+  const [open, setOpen] = createSignal(false);
+  const hint = () => (open() ? "Click to hide it again." : `${HIDDEN_TEXT}. Click to show it.`);
   return (
     <button
       type="button"
-      class="spoiler"
-      classList={{ revealed: shown() }}
-      aria-pressed={shown()}
-      aria-label={shown() ? "Hide spoiler text" : "Reveal hidden spoiler text"}
-      title={shown() ? "Click to hide" : "Click to reveal"}
-      onClick={() => setShown((s) => !s)}
+      class={open() ? "veil veil-open" : "veil"}
+      title={hint()}
+      // While covered, this takes the place of the words for a screen reader. Then the words are read.
+      aria-label={open() ? undefined : hint()}
+      onClick={() => setOpen(!open())}
     >
-      <InlineList tokens={props.tokens} />
+      <span class="veil-words">
+        <InlineList tokens={open() ? props.tokens : withoutLinks(props.tokens)} />
+      </span>
     </button>
   );
 }
 
+/** A covered link is only words: it can't be opened, or reached with the keyboard, before it is seen. */
+function withoutLinks(tokens: InlineToken[]): InlineToken[] {
+  return tokens.map((t) => {
+    if (t.kind === "link") return { kind: "text", text: t.label };
+    return t.kind === "text" || t.kind === "code" ? t : { ...t, children: withoutLinks(t.children) };
+  });
+}
+
+type CopyState = "ready" | "done" | "failed";
+const COPY_WORDS: Record<CopyState, string> = {
+  ready: "Copy code",
+  done: "Code copied",
+  failed: "Couldn't copy",
+};
+const COPY_NOTE_MS = 2000;
+
+/** What the head of a code block says: the language, or how long the code is when none was given. */
+function codeTitle(lang: string, code: string): string {
+  if (lang) return lang;
+  const lines = code.split("\n").length;
+  return lines === 1 ? "1 line" : `${lines} lines`;
+}
+
 function CodeBlock(props: { lang: string; code: string }) {
-  const [copied, setCopied] = createSignal(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(props.code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  const [state, setState] = createSignal<CopyState>("ready");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+
+  const copyCode = async () => {
+    let result: CopyState = "done";
+    try {
+      await navigator.clipboard.writeText(props.code);
+    } catch {
+      // The system can refuse the clipboard. The button says so, and the code can still be selected.
+      result = "failed";
+    }
+    clearTimeout(timer);
+    setState(result);
+    timer = setTimeout(() => setState("ready"), COPY_NOTE_MS);
   };
+
   return (
-    <div class="code-block-wrap">
-      <div class="code-block-head">
-        <span class="code-lang">{props.lang || "code"}</span>
-        <button type="button" class="code-copy" onClick={copy}>
-          {copied() ? "Copied" : "Copy"}
+    <figure class="snippet">
+      <figcaption class="snippet-head">
+        <span class="snippet-title">{codeTitle(props.lang, props.code)}</span>
+        <button type="button" class="snippet-copy" onClick={() => void copyCode()}>
+          {COPY_WORDS[state()]}
         </button>
-      </div>
-      <pre class="code-block">
+        <span class="visually-hidden" role="status">
+          {state() === "ready" ? "" : COPY_WORDS[state()]}
+        </span>
+      </figcaption>
+      <pre class="snippet-text">
         <code>{props.code}</code>
       </pre>
-    </div>
+    </figure>
   );
 }
+
+const NO_PREVIEW = "This page has no preview.";
 
 function LinkPreviewBox(props: { url: string }) {
   const [preview, setPreview] = createSignal<LinkPreview | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [err, setErr] = createSignal("");
   const [dismissed, setDismissed] = createSignal(false);
-  /** Preview was pressed for this link: what that load returns is the one to show. */
+  /** "Show preview" was pressed for this link: what that load returns is the one to show. */
   const [asked, setAsked] = createSignal(false);
 
   const show = (u: string, p: LinkPreview) => {
@@ -164,7 +265,7 @@ function LinkPreviewBox(props: { url: string }) {
     setAsked(true);
     const cached = previewCache.get(u);
     if (cached === "error") {
-      setErr("No preview available.");
+      setErr(NO_PREVIEW);
       return;
     }
     if (cached) {
@@ -175,7 +276,7 @@ function LinkPreviewBox(props: { url: string }) {
     setErr("");
     try {
       const p = await api.fetchLinkPreview(u, false);
-      if (!p) throw new Error("No preview available.");
+      if (!p) throw new Error(NO_PREVIEW);
       show(u, p);
     } catch (e) {
       previewCache.set(u, "error");
@@ -186,7 +287,7 @@ function LinkPreviewBox(props: { url: string }) {
   };
 
   // A site on the app's built-in list loads by itself, so a contact can't learn that the link
-  // was opened. Every other link (and every link, once the setting is off) waits for Preview.
+  // was opened. Every other link (and every link, once the setting is off) waits for "Show preview".
   createEffect(() => {
     const u = props.url;
     setPreview(null);
@@ -200,7 +301,7 @@ function LinkPreviewBox(props: { url: string }) {
       return;
     }
     schedule(async () => {
-      // `null`: the site isn't on the list, or it didn't answer. The Preview button stays.
+      // `null`: the site isn't on the list, or it didn't answer. "Show preview" stays.
       const p = await api.fetchLinkPreview(u, true).catch(() => null);
       if (p && !asked()) show(u, p);
     });
@@ -218,21 +319,22 @@ function LinkPreviewBox(props: { url: string }) {
               disabled={loading()}
               onClick={() => void load(props.url)}
             >
-              {loading() ? "Loading preview…" : "Preview"}
+              Show preview
             </button>
-            <Show when={err()}>
-              <span class="muted link-preview-err">{err()}</span>
-            </Show>
+            {/* Always here, so that a screen reader notices when it gets words. */}
+            <span role="status" class="muted link-preview-note">
+              {loading() ? "Getting the preview…" : err()}
+            </span>
           </div>
         }
       >
         {(p) => (
-          <div class="link-preview">
+          <div class="link-preview" role="group" aria-label="Link preview">
             <button
               type="button"
               class="link-preview-body"
               onClick={() => void api.openUrl(p().url)}
-              aria-label={`Open ${p().title || p().domain} in browser`}
+              aria-label={`${p().title || p().domain}, opens in your browser`}
             >
               <Show when={p().image}>
                 {(src) => (
@@ -259,8 +361,8 @@ function LinkPreviewBox(props: { url: string }) {
             <button
               type="button"
               class="link-preview-close"
-              aria-label="Hide link preview"
-              title="Hide preview"
+              aria-label="Remove this link preview"
+              title="Remove preview"
               onClick={() => setDismissed(true)}
             >
               ×

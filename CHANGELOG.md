@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### New
+
+- **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
+
+### Improved
+
+- **Tidier chat list, quotes and pinned messages.** They show the words of a message without its marks, and *Hidden text* instead of a spoiler.
+- **Clearer spoilers and code blocks.** A screen reader and the mouse pointer tell you that text is hidden and how to show it. A code block names its language or its length, and says when the code is copied. A link in a spoiler has no preview card, which would give it away.
+- **What you type stays.** Text you haven't sent is still there when you come back to a chat, also after the app was closed. It stays on this device, encrypted with your messages.
+- **No more jumping while you read.** A new message no longer pulls you away from older ones. The chat still follows new messages when you're at the end, and shows what you send.
+- **A message that arrives no longer clears a reply you started**, nor an edit, attached files or a voice message you're recording.
+
 ## 0.0.42 — 2026-12-29
 
 **Security update: please install it on all your devices.** This version has security fixes. We'll publish the details once the update is available for every app.

@@ -2018,60 +2018,124 @@ select {
   background: color-mix(in srgb, var(--text) 10%, transparent);
 }
 
-.code-block-wrap {
-  border: 1px solid var(--border);
-  border-radius: 8px;
+/* A heading in a message is a little larger than the text, not a page title. The line height leaves
+   room for the Khmer signs above and below the letters. */
+.rich-heading {
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.rich-heading-1 {
+  font-size: 1.3em;
+}
+
+.rich-heading-2 {
+  font-size: 1.18em;
+}
+
+.rich-heading-3 {
+  font-size: 1.07em;
+}
+
+.rich-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rich-item {
+  display: flex;
+  gap: 0.4em;
+}
+
+.rich-item-inner {
+  margin-inline-start: 1.4em;
+}
+
+.rich-marker {
+  flex: none;
+  min-width: 1em;
+}
+
+.rich-item-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.snippet {
+  margin: 0;
   overflow: hidden;
   background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
-.code-block-head {
+.snippet-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--border);
+  gap: var(--space);
+  padding-inline-start: 12px;
   background: var(--surface-2);
-  font-size: 0.78rem;
 }
 
-.code-lang {
+.snippet-title {
+  flex: 1;
+  min-width: 0;
   color: var(--text-2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8em;
+  font-weight: 600;
 }
 
-.code-copy {
-  min-height: 24px;
-  padding: 0 8px;
-  font-size: 0.78rem;
-  border-radius: 6px;
-}
-
-.code-block {
-  margin: 0;
-  padding: 10px 12px;
-  overflow-x: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.88rem;
-  line-height: 1.4;
-}
-
-.spoiler {
-  display: inline;
-  min-height: 0;
-  padding: 0 4px;
+.snippet-copy {
+  min-height: 32px;
+  background: none;
   border: none;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--text) 22%, transparent);
-  color: transparent;
-  text-shadow: 0 0 9px var(--text);
-  transition: color 0.15s ease, text-shadow 0.15s ease, background 0.15s ease;
+  color: var(--brand-strong);
+  font-size: 0.8em;
 }
 
-.spoiler.revealed {
+.snippet-text {
+  margin: 0;
+  padding: 8px 12px;
+  overflow-x: auto;
+  font: 0.9em / 1.5 ui-monospace, Menlo, Consolas, monospace;
+}
+
+/* Hidden words: a filled bar. The words keep their room in it, but neither letters nor emoji show. */
+.veil {
+  min-height: 0;
+  max-width: 100%;
+  padding: 0 3px;
+  border: none;
+  border-radius: 5px;
+  background: var(--text-2);
   color: inherit;
-  text-shadow: none;
-  background: color-mix(in srgb, var(--text) 10%, transparent);
+  text-align: start;
+  white-space: pre-wrap;
+}
+
+.veil:hover {
+  background: var(--text);
+}
+
+.veil-words {
+  opacity: 0;
+}
+
+.veil-open,
+.veil-open:hover {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.veil-open .veil-words {
+  opacity: 1;
+}
+
+.msg-link {
+  color: var(--brand-strong);
 }
 
 .msg-link {
@@ -2099,7 +2163,7 @@ select {
   border-radius: 6px;
 }
 
-.link-preview-err {
+.link-preview-note {
   font-size: 0.8rem;
 }
 

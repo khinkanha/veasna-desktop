@@ -2,6 +2,7 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api, errorText, type Contact, type SearchHit } from "../api";
 import { messageTime } from "../lib/format";
+import { oneLine } from "../lib/markdown";
 import { Avatar } from "../ui/Avatar";
 import { GroupIcon } from "../ui/GroupIcon";
 
@@ -38,7 +39,7 @@ export function Search(props: {
   };
   const snippet = (h: SearchHit) => {
     const f = h.message.file;
-    const text = h.message.text || (f ? f.file_name : "");
+    const text = oneLine(h.message.text) || (f ? f.file_name : "");
     return (h.message.outgoing ? "You: " : "") + text;
   };
 

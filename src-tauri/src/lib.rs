@@ -1580,6 +1580,22 @@ async fn set_mute(state: State<'_, App>, root_hex: String, until_ms: Option<i64>
     Ok(())
 }
 
+/// Text typed in a chat but not sent, kept on this computer only; empty if there is none.
+#[tauri::command]
+async fn draft(state: State<'_, App>, root_hex: String) -> Res<String> {
+    let node = state.node().await?;
+    let chat = root_of(&root_hex)?;
+    node.core().draft(&chat).map_err(plain)
+}
+
+/// Keeps what is typed in a chat; empty removes it.
+#[tauri::command]
+async fn set_draft(state: State<'_, App>, root_hex: String, text: String) -> Res<()> {
+    let node = state.node().await?;
+    let chat = root_of(&root_hex)?;
+    node.core().set_draft(&chat, &text).map_err(plain)
+}
+
 #[tauri::command]
 async fn wallpaper(state: State<'_, App>, root_hex: String, value: Option<String>) -> Res<String> {
     let node = state.node().await?;
@@ -2467,6 +2483,8 @@ pub fn run() {
             file_info_preview,
             wallpaper,
             set_mute,
+            draft,
+            set_draft,
             pin_message,
             unpin_message,
             pinned_messages,

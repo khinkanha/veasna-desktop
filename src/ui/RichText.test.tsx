@@ -39,23 +39,23 @@ afterEach(() => {
   setAutoPreviews(true);
 });
 
-it("shows a well-known site's card with its picture and play button, without Preview", async () => {
+it("shows a well-known site's card with its picture and play button, without asking", async () => {
   fetchLinkPreview.mockResolvedValue(card({}));
   const { container } = render(() => <RichText text={`Look at this: ${YOUTUBE}`} />);
 
   expect(await screen.findByText("A walk by the river")).toBeTruthy();
   expect(fetchLinkPreview).toHaveBeenCalledWith(YOUTUBE, true);
   expect(screen.getByText("YouTube")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show preview" })).toBeNull();
   expect(container.querySelector(".link-preview-thumb img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
   expect(container.querySelector(".link-preview-play")).toBeTruthy();
 
   // The whole card opens the link in the browser; the play sign is only a picture.
-  fireEvent.click(screen.getByRole("button", { name: "Open A walk by the river in browser" }));
+  fireEvent.click(screen.getByRole("button", { name: "A walk by the river, opens in your browser" }));
   expect(openUrl).toHaveBeenCalledWith(YOUTUBE);
 });
 
-it("waits for Preview on every other link, then shows a card without a picture", async () => {
+it("waits for Show preview on every other link, then shows a card without a picture", async () => {
   fetchLinkPreview.mockImplementation(async (_url: string, automatic: boolean) =>
     automatic
       ? null
@@ -63,18 +63,24 @@ it("waits for Preview on every other link, then shows a card without a picture",
   );
   const { container } = render(() => <RichText text={`Read ${OTHER}`} />);
 
-  expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show preview" })).toBeTruthy();
   await waitFor(() => expect(fetchLinkPreview).toHaveBeenCalledWith(OTHER, true));
   expect(container.querySelector(".link-preview")).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show preview" }));
+  expect(screen.getByRole("status").textContent).toBe("Getting the preview…");
   expect(await screen.findByText("A page")).toBeTruthy();
   expect(fetchLinkPreview).toHaveBeenCalledWith(OTHER, false);
   expect(container.querySelector(".link-preview-thumb")).toBeNull();
   expect(container.querySelector(".link-preview-play")).toBeNull();
+
+  // Removed, it stays away: no card, and nothing to load it again.
+  fireEvent.click(screen.getByRole("button", { name: "Remove this link preview" }));
+  expect(container.querySelector(".link-preview")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show preview" })).toBeNull();
 });
 
-it("keeps the Preview button, without an error, when a well-known site doesn't answer", async () => {
+it("keeps the Show preview button, without an error, when a well-known site doesn't answer", async () => {
   // Another video: the first test's card is still in the module's cache.
   const silent = "https://youtu.be/aaaaaaaaaaa";
   fetchLinkPreview.mockImplementation(async (_url: string, automatic: boolean) => {
@@ -85,7 +91,7 @@ it("keeps the Preview button, without an error, when a well-known site doesn't a
 
   await waitFor(() => expect(fetchLinkPreview).toHaveBeenCalledWith(silent, true));
   await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show preview" })).toBeTruthy();
   expect(screen.queryByText("Could not reach that website.")).toBeNull();
   expect(container.querySelector(".link-preview")).toBeNull();
 });
@@ -97,5 +103,5 @@ it("asks nothing while the setting is off", async () => {
 
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(fetchLinkPreview).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show preview" })).toBeTruthy();
 });

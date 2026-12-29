@@ -2,13 +2,14 @@ import { chatSurface } from "../ui/Appearance";
 import { knownWallpaper, noteWallpaper } from "../lib/wallCache";
 // One chat: its messages, pinned bar, staged attachments, drag-drop, and the composer.
 // A pending request shows accept / block instead.
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createComputed, createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { albumLabel, albumOf, columns, rows } from "../lib/album";
-import { api, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
+import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
 import { directNote, onItsWay } from "../lib/files";
+import { oneLine } from "../lib/markdown";
 import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
 import { Avatar } from "../ui/Avatar";
@@ -144,7 +145,7 @@ function snippetOf(m: Message): string {
   if (m.deleted) return "Message deleted";
   if (m.voice) return "Voice message";
   if (m.sticker) return `${m.text.trim()} Sticker`;
-  if (m.text.trim()) return m.text.trim().replace(/\s+/g, " ");
+  if (m.text.trim()) return oneLine(m.text);
   if (m.file) return m.file.file_name;
   return "";
 }
@@ -159,7 +160,9 @@ export function Chat(props: {
   /** Opens a group member's profile (their name or picture above or beside a message). */
   openPerson?: (rootHex: string) => void;
 }) {
-  const root = () => props.contact.root_hex;
+  // The contact is a new object after every refresh. What starts over with another chat follows
+  // this value, which changes only then.
+  const root = createMemo(() => props.contact.root_hex);
   const [paper] = createResource(() => [root(), props.tick] as const, async ([id]) => {
     try {
       const value = await api.wallpaper(id);
@@ -189,10 +192,11 @@ export function Chat(props: {
 
   // PROTOCOL §9.8: online / last seen for a 1:1 chat, asked again every minute while it's open.
   const [status, setStatus] = createSignal<ContactStatus | undefined>();
+  const hasStatus = createMemo(() => !group() && props.contact.state === "approved");
   createEffect(
-    on(root, (r) => {
+    on([root, hasStatus], ([r, has]) => {
       setStatus(undefined);
-      if (group() || props.contact.state !== "approved") return;
+      if (!has) return;
       const ask = () =>
         api.contactStatuses([r]).then(
           (l) => setStatus(l[0]),
@@ -203,6 +207,11 @@ export function Chat(props: {
       onCleanup(() => clearInterval(t));
     }),
   );
+
+  let closed = false;
+  onCleanup(() => (closed = true));
+  /** This chat is still the one on screen (a send may end after another was opened). */
+  const stillIn = (r: string) => !closed && root() === r;
 
   const [text, setText] = createSignal("");
   const [replyTo, setReplyTo] = createSignal<Message | null>(null);
@@ -253,11 +262,26 @@ export function Chat(props: {
       { defer: true },
     ),
   );
-  // Keep the newest message in view.
-  createEffect(on(messages, () => requestAnimationFrame(toBottom)));
+  // Reading the newest messages keeps the newest in view. Reading older ones, the message at the
+  // top of the window stays where it is when the list is drawn again.
+  let atBottom = true;
+  let reading: { id: string; top: number } | null = null;
+  // Runs before the list is drawn again, so the place is measured in the old one.
+  createComputed(on(messages, () => (reading = atBottom ? null : firstInView()), { defer: true }));
   createEffect(
-    on(root, () => {
-      setText("");
+    on(messages, () => {
+      const el = reading && list?.querySelector<HTMLElement>(`#${reading.id}`);
+      if (reading && el && list) list.scrollTop += el.getBoundingClientRect().top - reading.top;
+      else requestAnimationFrame(toBottom);
+    }),
+  );
+  createEffect(
+    on(root, (r) => {
+      atBottom = true;
+      setText(drafts.now(r));
+      void drafts.load(r).then((t) => {
+        if (stillIn(r) && !editing() && !text()) setText(t);
+      });
       setReplyTo(null);
       setEditing(null);
       setError("");
@@ -336,6 +360,16 @@ export function Chat(props: {
     });
   });
 
+  function firstInView() {
+    if (!list) return null;
+    const edge = list.getBoundingClientRect().top;
+    for (const el of list.querySelectorAll<HTMLElement>("li.msg")) {
+      const at = el.getBoundingClientRect();
+      if (at.bottom > edge) return { id: el.id, top: at.top };
+    }
+    return null;
+  }
+
   function toBottom() {
     if (list) list.scrollTop = list.scrollHeight;
   }
@@ -358,7 +392,6 @@ export function Chat(props: {
 
   // Reading the newest messages: pictures that open keep the bottom in view. Reading older
   // ones: a picture that opens above them doesn't move what is being read.
-  let atBottom = true;
   const onScroll = () => {
     if (list) atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
   };
@@ -367,6 +400,17 @@ export function Chat(props: {
     if (atBottom) return toBottom();
     const grew = el.offsetHeight - before;
     if (grew !== 0 && el.getBoundingClientRect().bottom <= list.getBoundingClientRect().top + 1) list.scrollTop += grew;
+  };
+
+  const typed = (t: string) => {
+    setText(t);
+    if (!editing()) drafts.keep(root(), t);
+  };
+  /** Leaves editing, back to what was typed before it. */
+  const stopEditing = () => {
+    if (!editing()) return;
+    setEditing(null);
+    setText(drafts.now(root()));
   };
 
   const run = async (f: () => Promise<unknown>) => {
@@ -510,6 +554,7 @@ export function Chat(props: {
 
     if (items.length > 0 && !ed) {
       setSending(true);
+      // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
       void run(async () => {
         try {
           const caption = t.trim() || null;
@@ -534,9 +579,13 @@ export function Chat(props: {
               URL.revokeObjectURL(item.thumb_url);
             }
           }
-          setStaged([]);
-          setText("");
-          setReplyTo(null);
+          drafts.sent(r, t);
+          if (stillIn(r)) {
+            atBottom = true;
+            setStaged([]);
+            if (text() === t) setText("");
+            setReplyTo(null);
+          }
         } finally {
           setSending(false);
         }
@@ -545,24 +594,38 @@ export function Chat(props: {
     }
 
     if (!t.trim()) return;
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       if (ed) await api.editText(r, ed.env_id, t);
-      else await api.sendText(r, t, reply);
-      setText("");
+      else {
+        await api.sendText(r, t, reply);
+        drafts.sent(r, t);
+      }
+      if (!stillIn(r)) return;
+      if (ed) {
+        if (editing() === ed) stopEditing();
+        return;
+      }
+      atBottom = true;
+      if (text() === t) setText("");
       setReplyTo(null);
-      setEditing(null);
     });
   };
 
   const sendSticker = (s: Sticker) => {
     const r = root();
     const reply = replyTo()?.id ?? null;
-    const typed = singleEmoji(text()) === s.emoji;
+    const t = text();
+    const same = singleEmoji(t) === s.emoji;
     setStickersOpen(false);
+    // eslint-disable-next-line solid/reactivity -- reads what is typed now, after the wait
     void run(async () => {
       await api.sendSticker(r, s, reply);
+      if (same) drafts.sent(r, t);
+      if (!stillIn(r)) return;
+      atBottom = true;
       setReplyTo(null);
-      if (typed) setText("");
+      if (same && text() === t) setText("");
     });
   };
 
@@ -833,7 +896,7 @@ export function Chat(props: {
                   <div class="actions" role="group" aria-label="Message actions">
                     <button
                       onClick={() => {
-                        setEditing(null);
+                        stopEditing();
                         setReplyTo(m);
                         setActionsFor(null);
                         box?.focus();
@@ -924,8 +987,7 @@ export function Chat(props: {
             <button
               onClick={() => {
                 setReplyTo(null);
-                setEditing(null);
-                setText("");
+                stopEditing();
               }}
             >
               Cancel
@@ -1094,13 +1156,13 @@ export function Chat(props: {
               rows={1}
               placeholder={staged().length > 0 ? "Add a caption (optional)…" : "Write a message"}
               value={text()}
-              onInput={(e) => setText(e.currentTarget.value)}
+              onInput={(e) => typed(e.currentTarget.value)}
               onPaste={onPaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.isComposing) send(e);
                 if (e.key === "Escape") {
                   setReplyTo(null);
-                  setEditing(null);
+                  stopEditing();
                 }
               }}
             />
