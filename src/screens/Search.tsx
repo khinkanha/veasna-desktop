@@ -48,7 +48,7 @@ export function Search(props: {
   };
   const snippet = (h: SearchHit) => {
     const f = h.message.file;
-    const text = oneLine(h.message.text) || (f ? f.file_name : "");
+    const text = h.message.poll ? `Poll: ${h.message.text}` : oneLine(h.message.text) || (f ? f.file_name : "");
     if (h.message.outgoing) return `You: ${text}`;
     return h.group ? `${h.sender || "Someone"}: ${text}` : text;
   };

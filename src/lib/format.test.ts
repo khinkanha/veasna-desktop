@@ -19,6 +19,7 @@ describe("format", () => {
     const m = { text: "hi\nthere", deleted: false, outgoing: true, file: null };
     expect(preview(m)).toBe("You: hi there");
     expect(preview({ ...m, outgoing: false, file: { file_name: "a.pdf" } })).toBe("📎 a.pdf");
+    expect(preview({ ...m, text: "Lunch?", poll: {} })).toBe("You: Poll: Lunch?");
     expect(preview({ ...m, deleted: true })).toBe("You: Message deleted");
     expect(preview({ ...m, file: { file_name: "Voice message.m4a" }, voice: { duration_ms: 3000 } })).toBe("You: 🎤 Voice message");
     expect(preview({ ...m, text: "# **Hi** ||you||" })).toBe("You: Hi Hidden text");

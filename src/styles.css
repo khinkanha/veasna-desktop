@@ -2870,3 +2870,154 @@ dialog.sticker-maker {
 .unread.quiet {
   background: var(--text-2);
 }
+
+/* --- Polls --- */
+.ballot {
+  width: min(400px, 100%);
+}
+
+.ballot p {
+  margin: 0;
+}
+
+.ballot-kind,
+.ballot .ballot-line {
+  font-size: 0.85rem;
+  color: var(--text-2);
+}
+
+.ballot .ballot-line {
+  margin-top: 4px;
+}
+
+.ballot-question {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ballot-answers,
+.ballot-names,
+.ballot-result {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ballot-answers {
+  margin-top: var(--space);
+  display: grid;
+  gap: 6px;
+}
+
+.ballot-answer {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  text-align: start;
+}
+
+.ballot-top {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.ballot-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--text-2);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ballot-mark.several {
+  border-radius: 5px;
+}
+
+.ballot-mark.on {
+  border-color: var(--brand-strong);
+  background: var(--brand-strong);
+  color: var(--on-brand);
+}
+
+/* Khmer has no spaces to break at: a long answer wraps anywhere rather than overflow. */
+.ballot-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ballot-count {
+  flex: none;
+  color: var(--text-2);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ballot-bar {
+  display: block;
+  height: 6px;
+  margin-top: 6px;
+  border: 1px solid var(--text-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.ballot-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--brand-strong);
+}
+
+.ballot-mine {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.ballot-names {
+  padding: 4px 10px;
+  font-size: 0.9rem;
+}
+
+.ballot-actions {
+  margin-top: var(--space);
+}
+
+.ballot-result {
+  margin: var(--space) 0;
+}
+
+.ballot-result li {
+  display: flex;
+  gap: var(--space);
+  padding: 4px 0;
+}
+
+.ballot-form .field {
+  margin-bottom: calc(var(--space) * 1.5);
+}
+
+.ballot-input {
+  display: flex;
+  gap: var(--space);
+}
+
+.ballot-form .error {
+  margin: 4px 0 0;
+}
+
+.ballot-form [aria-invalid="true"] {
+  border-color: var(--danger);
+}

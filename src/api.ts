@@ -139,6 +139,36 @@ export interface Message {
   album_id?: number;
   /** A sticker message (PROTOCOL §5.6); `text` is its emoji, shown until the file is here. */
   sticker?: Sticker | null;
+  /** A poll (PROTOCOL §4.9); `text` is its question. */
+  poll?: Poll | null;
+}
+
+/** A poll with its votes, as the engine counts them. */
+export interface Poll {
+  question: string;
+  /** Several answers may be chosen. */
+  several: boolean;
+  answers: PollAnswer[];
+  /** How many people's votes count. */
+  people: number;
+  closed: boolean;
+  can_vote: boolean;
+  can_close: boolean;
+  /** Closed, and this account's vote isn't in the result, or the result has another one. */
+  my_vote_missing: boolean;
+  my_vote_differs: boolean;
+  /** Open, and who made it isn't in the group any more. */
+  author_gone: boolean;
+  /** Closed, with votes of people who aren't in the group any more. */
+  includes_left: boolean;
+  /** Someone else here has an app that isn't known to support polls. */
+  some_cannot_vote: boolean;
+}
+
+export interface PollAnswer {
+  text: string;
+  mine: boolean;
+  voters: { root_hex: string; name: string }[];
 }
 
 /** A part of a chat: oldest first, without a gap, albums always whole. */
@@ -729,6 +759,14 @@ export const api = {
   sendText: (rootHex: string, text: string, replyTo: number | null) =>
     invoke<Message>("send_text", { rootHex, text, replyTo }),
   editText: (rootHex: string, envId: string, text: string) => invoke<void>("edit_text", { rootHex, envId, text }),
+  /** Whether to offer making a poll in this chat. */
+  canShowPolls: (rootHex: string) => invoke<boolean>("can_show_polls", { rootHex }),
+  createPoll: (rootHex: string, question: string, answers: string[], several: boolean, replyTo: number | null) =>
+    invoke<Message>("create_poll", { rootHex, question, answers, several, replyTo }),
+  /** Votes by the numbers of the answers from 0; none takes the vote back. */
+  vote: (envId: string, picks: number[]) => invoke<void>("vote", { envId, picks }),
+  /** Closes a poll of ours for good. */
+  closePoll: (envId: string) => invoke<void>("close_poll", { envId }),
   deleteMessage: (rootHex: string, envId: string) => invoke<void>("delete_message", { rootHex, envId }),
   react: (rootHex: string, envId: string, emoji: string) => invoke<void>("react", { rootHex, envId, emoji }),
   sendFile: (rootHex: string, path: string, caption?: string | null, replyTo?: number | null) =>
