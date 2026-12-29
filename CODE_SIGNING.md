@@ -1,7 +1,7 @@
 # Code signing policy
 
-**Status:** we are applying to the [SignPath Foundation](https://signpath.org/) program for open
-source projects. Until it is approved, the Windows installer is not signed.
+**Status:** we plan to apply to the [SignPath Foundation](https://signpath.org/) program for open
+source projects. Until we have applied and been approved, the Windows installer is not signed.
 
 Once approved, for the Windows installer: free code signing provided by
 [SignPath.io](https://signpath.io/), certificate by

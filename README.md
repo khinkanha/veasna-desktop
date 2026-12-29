@@ -47,7 +47,7 @@ Builds for Windows, macOS and Linux are on the [releases page](https://github.co
 
 ## Code signing policy
 
-We are applying for free Windows code signing: provided by [SignPath.io](https://signpath.io/),
+We plan to apply for free Windows code signing: provided by [SignPath.io](https://signpath.io/),
 certificate by [SignPath Foundation](https://signpath.org/). Until that is approved, the Windows
 installer is unsigned. [CODE_SIGNING.md](CODE_SIGNING.md) says what gets signed, who approves it
 and what the app sends over the network.
