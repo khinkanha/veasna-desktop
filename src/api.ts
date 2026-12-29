@@ -1,6 +1,7 @@
 import type { ContactStatus } from "./lib/status";
 // The engine's commands (src-tauri/src/lib.rs). The window only renders what they return.
 import { invoke } from "@tauri-apps/api/core";
+import { Drafts } from "./lib/drafts";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PqStatus } from "./lib/pq";
 
@@ -600,14 +601,20 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong.";
 }
 
+/** Text typed but not sent, by chat (lib/drafts.ts). */
+export const drafts = new Drafts({
+  read: (rootHex) => invoke<string>("draft", { rootHex }),
+  write: (rootHex, text) => invoke<void>("set_draft", { rootHex, text }),
+});
+
 export const api = {
   status: () => invoke<Status>("status"),
   openAccount: () => invoke<void>("open_account"),
   listProfiles: () => invoke<ProfileView[]>("list_profiles"),
-  switchProfile: (id: string) => invoke<void>("switch_profile", { id }),
-  beginAddProfile: () => invoke<void>("begin_add_profile"),
-  cancelAddProfile: () => invoke<void>("cancel_add_profile"),
-  signOut: () => invoke<void>("sign_out"),
+  switchProfile: (id: string) => drafts.leaveAccount(() => invoke<void>("switch_profile", { id })),
+  beginAddProfile: () => drafts.leaveAccount(() => invoke<void>("begin_add_profile")),
+  cancelAddProfile: () => drafts.leaveAccount(() => invoke<void>("cancel_add_profile")),
+  signOut: () => drafts.leaveAccount(() => invoke<void>("sign_out")),
   createAccount: (name: string) => invoke<string[]>("create_account", { name }),
   restoreAccount: (name: string, phrase: string) => invoke<void>("restore_account", { name, phrase }),
   accountWords: () => invoke<string[]>("account_words"),

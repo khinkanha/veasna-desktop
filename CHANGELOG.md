@@ -4,7 +4,7 @@
 
 ### Improved
 
-- **What you type stays.** Text you haven't sent is still there when you come back to a chat. It stays on this device and is gone when the app closes.
+- **What you type stays.** Text you haven't sent is still there when you come back to a chat, also after the app was closed. It stays on this device, encrypted with your messages.
 - **No more jumping while you read.** A new message no longer pulls you away from older ones. The chat still follows new messages when you're at the end, and shows what you send.
 - **A message that arrives no longer clears a reply you started**, nor an edit, attached files or a voice message you're recording.
 

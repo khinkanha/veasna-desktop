@@ -1,26 +1,63 @@
 import { expect, it } from "vitest";
-import { draftOf, draftSent, keepDraft } from "./drafts";
+import { Drafts } from "./drafts";
 
-it("keeps each chat's text apart", () => {
-  keepDraft("a", "for A");
-  keepDraft("b", "for B");
-  expect(draftOf("a")).toBe("for A");
-  expect(draftOf("b")).toBe("for B");
-  expect(draftOf("c")).toBe("");
+function engine() {
+  const kept = new Map<string, string>();
+  const store = {
+    read: async (root: string) => kept.get(root) ?? "",
+    write: async (root: string, text: string) => void (text ? kept.set(root, text) : kept.delete(root)),
+  };
+  return { kept, store };
+}
+
+it("keeps each chat's text apart, also after a restart", async () => {
+  const { store } = engine();
+  const before = new Drafts(store);
+  before.keep("a", "for A");
+  before.keep("b", "for B");
+  await before.save();
+  const after = new Drafts(store);
+  expect(await after.load("a")).toBe("for A");
+  expect(await after.load("b")).toBe("for B");
+  expect(await after.load("c")).toBe("");
 });
 
-it("forgets what was emptied or sent, but not what was typed since", () => {
-  keepDraft("a", "  ");
-  expect(draftOf("a")).toBe("");
-  keepDraft("b", "first");
-  draftSent("b", "first");
-  expect(draftOf("b")).toBe("");
-  keepDraft("b", "second");
-  draftSent("b", "first");
-  expect(draftOf("b")).toBe("second");
+it("removes what was emptied or sent, but not what was typed since", async () => {
+  const { kept, store } = engine();
+  const d = new Drafts(store);
+  d.keep("a", "first");
+  d.keep("a", "  ");
+  d.keep("b", "first");
+  d.sent("b", "first");
+  d.keep("c", "second");
+  d.sent("c", "first");
+  await d.save();
+  expect([...kept]).toEqual([["c", "second"]]);
 });
 
-it("writes nothing to the disk", () => {
-  keepDraft("a", "secret");
+it("doesn't replace what is typed while the old text is read", async () => {
+  const { kept, store } = engine();
+  kept.set("a", "old");
+  const d = new Drafts(store);
+  const load = d.load("a");
+  d.keep("a", "new");
+  expect(await load).toBe("new");
+});
+
+it("takes nothing along to another account", async () => {
+  const { kept, store } = engine();
+  const d = new Drafts(store);
+  d.keep("a", "work");
+  await d.leaveAccount(async () => {
+    expect(kept.get("a")).toBe("work");
+    kept.clear(); // The other account's own database.
+  });
+  await d.save();
+  expect(await d.load("a")).toBe("");
+  expect(kept.size).toBe(0);
+});
+
+it("writes nothing unencrypted", () => {
+  new Drafts(engine().store).keep("a", "secret");
   expect(JSON.stringify({ ...localStorage })).not.toContain("secret");
 });

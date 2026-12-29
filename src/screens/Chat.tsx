@@ -6,9 +6,8 @@ import { createComputed, createEffect, createMemo, createResource, createSignal,
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { albumLabel, albumOf, columns, rows } from "../lib/album";
-import { api, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
+import { api, drafts, errorText, type Contact, type FileInfo, type Message, type Sticker, type TransferEvent } from "../api";
 import { humanSize, humanSpeed, messageTime } from "../lib/format";
-import { draftOf, draftSent, keepDraft } from "../lib/drafts";
 import { directNote, onItsWay } from "../lib/files";
 import { isPhoto, sendMode } from "../lib/staging";
 import { sendStaged, type Attachment } from "../lib/sendStaged";
@@ -208,6 +207,11 @@ export function Chat(props: {
     }),
   );
 
+  let closed = false;
+  onCleanup(() => (closed = true));
+  /** This chat is still the one on screen (a send may end after another was opened). */
+  const stillIn = (r: string) => !closed && root() === r;
+
   const [text, setText] = createSignal("");
   const [replyTo, setReplyTo] = createSignal<Message | null>(null);
   const [editing, setEditing] = createSignal<Message | null>(null);
@@ -273,7 +277,10 @@ export function Chat(props: {
   createEffect(
     on(root, (r) => {
       atBottom = true;
-      setText(draftOf(r));
+      setText(drafts.now(r));
+      void drafts.load(r).then((t) => {
+        if (stillIn(r) && !editing() && !text()) setText(t);
+      });
       setReplyTo(null);
       setEditing(null);
       setError("");
@@ -394,20 +401,15 @@ export function Chat(props: {
     if (grew !== 0 && el.getBoundingClientRect().bottom <= list.getBoundingClientRect().top + 1) list.scrollTop += grew;
   };
 
-  let closed = false;
-  onCleanup(() => (closed = true));
-  /** This chat is still the one on screen (a send may end after another was opened). */
-  const stillIn = (r: string) => !closed && root() === r;
-
   const typed = (t: string) => {
     setText(t);
-    if (!editing()) keepDraft(root(), t);
+    if (!editing()) drafts.keep(root(), t);
   };
   /** Leaves editing, back to what was typed before it. */
   const stopEditing = () => {
     if (!editing()) return;
     setEditing(null);
-    setText(draftOf(root()));
+    setText(drafts.now(root()));
   };
 
   const run = async (f: () => Promise<unknown>) => {
@@ -575,7 +577,7 @@ export function Chat(props: {
               URL.revokeObjectURL(item.thumb_url);
             }
           }
-          draftSent(r, t);
+          drafts.sent(r, t);
           if (stillIn(r)) {
             atBottom = true;
             setStaged([]);
@@ -594,7 +596,7 @@ export function Chat(props: {
       if (ed) await api.editText(r, ed.env_id, t);
       else {
         await api.sendText(r, t, reply);
-        draftSent(r, t);
+        drafts.sent(r, t);
       }
       if (!stillIn(r)) return;
       if (ed) {
@@ -615,7 +617,7 @@ export function Chat(props: {
     setStickersOpen(false);
     void run(async () => {
       await api.sendSticker(r, s, reply);
-      if (same) draftSent(r, t);
+      if (same) drafts.sent(r, t);
       if (!stillIn(r)) return;
       atBottom = true;
       setReplyTo(null);
