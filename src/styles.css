@@ -706,6 +706,26 @@ input.code-input {
   overflow-wrap: anywhere;
 }
 
+/* In the chat, right above the message box. It scrolls when the text is large. */
+.first-writing {
+  max-height: 60vh;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+
+.first-writing h2:focus {
+  outline: none;
+}
+
+.group-closed p {
+  margin: 0 0 6px;
+}
+
+.group-closed button {
+  min-height: 44px;
+  margin-right: 8px;
+}
+
 .device-card ul {
   margin: 0 0 var(--space);
   padding-left: 20px;

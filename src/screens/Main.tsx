@@ -59,6 +59,8 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
   const [view, setView] = createSignal<View>({ kind: "none" });
   const [tick, setTick] = createSignal(0);
   const [announce, setAnnounce] = createSignal("");
+  /** What went unsent when a chat was closed, until the person has read it. */
+  const [unsent, setUnsent] = createSignal("");
   const [searching, setSearching] = createSignal(false);
   // Waves waiting on Nearby, for the dot on its button.
   const [waves, setWaves] = createSignal(0);
@@ -163,6 +165,14 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
             </button>
           </div>
         </Show>
+        <Show when={unsent()}>
+          <div class="banner warning-banner" role="note">
+            <p>{unsent()}</p>
+            <button class="link" onClick={() => setUnsent("")}>
+              OK
+            </button>
+          </div>
+        </Show>
         <Show when={loopback() === "add" && !hideLoopback()}>
           <section class="banner try-card" aria-labelledby="try-title">
             <h2 id="try-title">Try it out with Jassica</h2>
@@ -245,6 +255,11 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
                   setView(c().group ? { kind: "group", root: c().root_hex } : { kind: "profile", root: c().root_hex })
                 }
                 openPerson={(person) => setView({ kind: "profile", root: person, from: c().root_hex })}
+                openDevices={openDevices}
+                unsent={(text) => {
+                  setUnsent(text);
+                  setAnnounce(text);
+                }}
               />
             )}
           </Match>
@@ -269,9 +284,11 @@ export function Main(props: { status: Status; refreshStatus: () => void }) {
                   group={root ? groups()?.find((g) => g.uid_hex === root) : undefined}
                   contacts={contacts() ?? []}
                   back={() => setView(root ? { kind: "chat", root } : { kind: "none" })}
+                  openDevices={openDevices}
+                  tick={tick()}
                   done={(uid) => {
                     refetch();
-                    setView({ kind: "chat", root: uid });
+                    setView(uid ? { kind: "chat", root: uid } : { kind: "none" });
                   }}
                 />
               );

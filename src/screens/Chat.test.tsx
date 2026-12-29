@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Contact, Message } from "../api";
+import type { AskedDevice, Contact, Group, GroupQuestion, Message } from "../api";
 
 const { api, drafts } = vi.hoisted(() => ({
   api: {
@@ -14,6 +14,10 @@ const { api, drafts } = vi.hoisted(() => ({
     contactStatuses: vi.fn(async () => []),
     onTransfer: vi.fn(async () => () => {}),
     markRead: vi.fn(async () => {}),
+    groupQuestion: vi.fn(async (): Promise<GroupQuestion | null> => null),
+    answerGroupDevice: vi.fn(async () => {}),
+    sendText: vi.fn(async () => {}),
+    react: vi.fn(async () => {}),
     avatar: vi.fn(async () => null),
     fileInfoPreview: vi.fn(async (path: string) => ({
       path,
@@ -44,6 +48,8 @@ const frame = () => new Promise((done) => requestAnimationFrame(() => done(undef
 
 beforeEach(() => {
   api.messagesAt.mockResolvedValue(page(message(1, "one"), message(2, "two")));
+  for (const f of [api.groupQuestion, api.answerGroupDevice, api.sendText, api.react, openDevices]) f.mockReset();
+  api.groupQuestion.mockResolvedValue(null);
   // Without a layout: a list of 1000 with 200 in view, and rows that are in view.
   vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1000);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
@@ -56,11 +62,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const openDevices = vi.fn();
+const unsent = vi.fn();
 function openChat(first: Contact) {
   const [who, setWho] = createSignal(first);
   const [tick, setTick] = createSignal(0);
   render(() => (
-    <Chat contact={who()} contacts={[who()]} tick={tick()} back={() => {}} changed={() => {}} openProfile={() => {}} />
+    <Chat contact={who()} contacts={[who()]} tick={tick()} back={() => {}} changed={() => {}} openProfile={() => {}} openDevices={openDevices} unsent={unsent} />
   ));
   return { setWho, nextTick: () => setTick((t) => t + 1) };
 }
@@ -123,4 +131,91 @@ test("a request that is accepted marks the messages that are here as read, once"
   await frame();
   await frame();
   expect(api.markRead).toHaveBeenCalledTimes(1);
+});
+
+const group = () => ({ ...contact("cc"), name: "Trip", group: { uid_hex: "cc", title: "Trip", left: false, members: [], admins: [] } as unknown as Group }) as Contact;
+const phone: AskedDevice = { id: "p", name: "Pixel", kind: "android", added_ms: 0, removed: false, said_no: false };
+const asks = (...devices: AskedDevice[]) => api.groupQuestion.mockResolvedValue({ devices, disagree: false, changed: false, waits: false });
+
+test("a group that an unknown device changed asks when it is opened, and can be read", async () => {
+  api.groupQuestion.mockResolvedValue({ devices: [phone], disagree: false, changed: true, waits: true });
+  openChat(group());
+  await screen.findByText("two");
+  const title = await screen.findByRole("heading", { name: "Pixel changed this group. Is it your device?" });
+  expect(document.activeElement).not.toBe(title);
+  expect(screen.queryByText(/^What you're sending is kept/)).toBeNull();
+  expect(screen.getByRole("textbox")).toBeTruthy();
+});
+
+test("in a group from an unknown device the first message waits for the answer, and goes out without typing again", async () => {
+  asks(phone);
+  openChat(group());
+  await screen.findByText("two");
+  expect(screen.queryByText("Is Pixel your device?")).toBeNull();
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(box, { target: { value: "hello" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const title = await screen.findByRole("heading", { name: "Is Pixel your device?" });
+  await waitFor(() => expect(document.activeElement).toBe(title));
+  expect(api.sendText).not.toHaveBeenCalled();
+  expect(box.value).toBe("hello");
+
+  // Something else tried meanwhile waits too.
+  fireEvent.click(screen.getAllByRole("button", { name: "More actions for this message" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: "React with 👍" }));
+  await frame();
+  expect(api.react).not.toHaveBeenCalled();
+  fireEvent.input(box, { target: { value: "hello all" } });
+  api.groupQuestion.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Yes, it's mine" }));
+  await waitFor(() => expect(api.sendText).toHaveBeenCalledWith("cc", "hello all", null));
+  expect(api.answerGroupDevice).toHaveBeenCalledWith("p", true);
+  expect(api.sendText).toHaveBeenCalledTimes(1);
+  expect(api.react).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Is Pixel your device?")).toBeNull();
+});
+
+test("when a member brings the group meanwhile, what was typed stays in the box and isn't sent", async () => {
+  asks(phone);
+  const { nextTick } = openChat(group());
+  await screen.findByText("two");
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.input(box, { target: { value: "hello" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByRole("heading", { name: "Is Pixel your device?" });
+  fireEvent.input(box, { target: { value: "hello, I was just" } });
+  api.groupQuestion.mockResolvedValue(null);
+  nextTick();
+  await waitFor(() => expect(screen.queryByText("Is Pixel your device?")).toBeNull());
+  await frame();
+  expect(api.sendText).not.toHaveBeenCalled();
+  expect(box.value).toBe("hello, I was just");
+});
+
+test("a reaction that waits is offered when the question is gone, and named when the chat is closed", async () => {
+  asks(phone);
+  unsent.mockReset();
+  const { nextTick } = openChat(group());
+  await screen.findByText("two");
+  fireEvent.click(screen.getAllByRole("button", { name: "More actions for this message" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: "React with 👍" }));
+  await screen.findByRole("heading", { name: "Is Pixel your device?" });
+  api.groupQuestion.mockResolvedValue(null);
+  nextTick();
+  await screen.findByRole("heading", { name: "Not sent yet: the reaction 👍" });
+  expect(api.react).not.toHaveBeenCalled();
+  cleanup();
+  expect(unsent).toHaveBeenCalledWith("Not sent to Trip: the reaction 👍.");
+});
+
+test("after a no the group can be read, and a yes still opens it", async () => {
+  asks({ ...phone, said_no: true });
+  openChat(group());
+  await screen.findByText(/^You can read this group but not write in it: you said Pixel isn't yours/);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Pixel is mine" }));
+  await screen.findByRole("heading", { name: "Is Pixel your device?" });
+  api.groupQuestion.mockResolvedValue(null);
+  fireEvent.click(screen.getByRole("button", { name: "Yes, it's mine" }));
+  await screen.findByRole("textbox");
 });

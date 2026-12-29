@@ -10,6 +10,7 @@
 - **Headings and lists in messages.** Start a line with `# `, `## ` or `### ` for a heading, with `- ` or `* ` for a bullet, or with a number like `1. `. Two spaces before a list line move it in. What you send and copy stays exactly what you typed.
 - **Older group messages on a new device.** A device you link gets your groups with their older messages by itself. For one set up from your 24 words, Veasna Lite asks once on a device you already use: *Yes, give them*, *Not now* or *This isn't mine*. You can also do it later under *Your devices*, which now shows which devices get them. Contacts, 1:1 chats and new group messages come to such a device without the question. Both devices need this version.
 - **Look through your devices.** If your account is already on several devices, the app shows them once after this update, so you can see whether you know them all.
+- **One question before you first write in a group from a new device of yours.** When a group, or a change to one, came only from a device this computer doesn't know, you can read it at once. Before the first thing you send, or when you open a group that such a device changed, the app asks *Is … your device?* What you typed, attached or picked stays, and goes out after a yes. After a no you can leave such a group on this computer only.
 
 ### Improved
 

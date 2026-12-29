@@ -1,23 +1,31 @@
 import { ChatPaper } from "../ui/Appearance";
 // A new group, or an existing group's name and people: pick contacts, rename, invite, admins,
 // leave (PROTOCOL §4.8.5–§4.8.9).
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api, errorText, MAX_GROUP, type Contact, type Group } from "../api";
+import { createFirstWriting } from "../lib/firstWriting";
 import { adminTools, memberLine, nameOf, successorOf } from "../lib/group";
 import { Avatar } from "../ui/Avatar";
+import { FirstWritingCard } from "../ui/FirstWriting";
 
 export function GroupPage(props: {
   /** The group to show; none to start a new one. */
   group?: Group;
   contacts: Contact[];
   back: () => void;
+  /** Opens the list of devices, with the question whether to remove this one. */
+  openDevices: (remove?: string) => void;
+  tick: number;
   /** After creating or changing: the group's id. */
-  done: (uid: string) => void;
+  done: (uid: string | null) => void;
 }) {
   const g = () => props.group;
   const others = () => (g()?.members ?? []).filter((m) => !m.me).map((m) => m.root_hex);
-  const [title, setTitle] = createSignal(g()?.title ?? "");
-  const [picked, setPicked] = createSignal<string[]>(others());
+  // Only what the person changed here is kept, so that what others change meanwhile stays.
+  const [typed, setTitle] = createSignal<string | null>(null);
+  const [added, setAdded] = createSignal<string[]>([]);
+  const [takenOut, setTakenOut] = createSignal<string[]>([]);
+  const title = () => typed() ?? g()?.title ?? "";
   const [filter, setFilter] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -26,6 +34,19 @@ export function GroupPage(props: {
   /** A demote, step down, hand-on or claim back waiting for "Yes". */
   const [confirm, setConfirm] = createSignal<{ ask: string; yes: string; run: () => Promise<unknown>; ok: string } | null>(null);
   const tools = () => (g() ? adminTools(g()!) : null);
+
+  // Every change sends something: first the question about the device the group came from, if any.
+  const first = createFirstWriting((remove) => props.openDevices(remove));
+  createEffect(
+    on([() => g()?.uid_hex, () => props.tick], ([uid]) => {
+      if (uid && !g()?.left) first.look(uid).catch(() => undefined);
+    }),
+  );
+  const change = (key: string, go: () => Promise<void>) => {
+    const cur = g();
+    if (!cur) return void go();
+    first.before(cur.uid_hex, key, go).catch((err: unknown) => setError(errorText(err)));
+  };
 
   /** The group has admins: only they change it (§4.8.7). */
   const managed = () => (g()?.admins.length ?? 0) > 0;
@@ -41,9 +62,19 @@ export function GroupPage(props: {
   const strangers = () => (g()?.members ?? []).filter((m) => !m.me && !approved().some((c) => c.root_hex === m.root_hex));
   const members = () => (g()?.members ?? []).filter((m) => !m.me);
   const shown = () => approved().filter((c) => c.name.toLowerCase().includes(filter().trim().toLowerCase()));
+  /** Who the group would have with these changes. */
+  const withChanges = (now: string[]) => [
+    ...now.filter((r) => !takenOut().includes(r)),
+    ...added().filter((r) => !now.includes(r)),
+  ];
+  const picked = () => withChanges(others());
   const toggle = (root: string) => {
     setSaved("");
-    setPicked((p) => (p.includes(root) ? p.filter((r) => r !== root) : [...p, root]));
+    const was = picked().includes(root);
+    const member = others().includes(root);
+    const without = (l: string[]) => l.filter((r) => r !== root);
+    setAdded((l) => (was || member ? without(l) : [...without(l), root]));
+    setTakenOut((l) => (was && member ? [...without(l), root] : without(l)));
   };
   const full = () => picked().length + 1 >= MAX_GROUP;
   const changed = () => {
@@ -51,7 +82,7 @@ export function GroupPage(props: {
     return title().trim() !== (g()?.title ?? "") || picked().slice().sort().join() !== before;
   };
 
-  const save = async (e: Event) => {
+  const save = (e: Event) => {
     e.preventDefault();
     setError("");
     setSaved("");
@@ -63,15 +94,22 @@ export function GroupPage(props: {
       setError("Pick at least one contact.");
       return;
     }
+    change("save", saveNow);
+  };
+  const saveNow = async () => {
     setBusy(true);
     try {
-      const cur = g();
-      if (cur) {
-        const newcomers = picked().filter((r) => !others().includes(r));
+      const shownNow = g();
+      if (shownNow) {
+        // After an answer about a device the group may be another one than the page still shows.
+        const cur = (await api.groups()).find((x) => x.uid_hex === shownNow.uid_hex) ?? shownNow;
+        const now = cur.members.filter((m) => !m.me).map((m) => m.root_hex);
+        const wanted = withChanges(now);
+        const newcomers = wanted.filter((r) => !now.includes(r));
         // With invites, the list changes now only by the people taken out.
-        const list = inviting() ? picked().filter((r) => others().includes(r)) : picked();
-        const sameMembers = list.slice().sort().join() === others().slice().sort().join();
-        const renamed = title().trim() !== cur.title;
+        const list = inviting() ? wanted.filter((r) => now.includes(r)) : wanted;
+        const sameMembers = list.slice().sort().join() === now.slice().sort().join();
+        const renamed = typed() !== null && title().trim() !== cur.title;
         if (renamed || !sameMembers) {
           await api.updateGroup(cur.uid_hex, renamed ? title().trim() : null, sameMembers ? null : list);
         }
@@ -97,7 +135,8 @@ export function GroupPage(props: {
     }
   };
 
-  const act = async (run: () => Promise<unknown>, ok: string) => {
+  const act = (run: () => Promise<unknown>, ok: string) => change(ok, () => actNow(run, ok));
+  const actNow = async (run: () => Promise<unknown>, ok: string) => {
     const cur = g();
     if (!cur) return;
     setError("");
@@ -114,14 +153,17 @@ export function GroupPage(props: {
     }
   };
 
-  const leave = async () => {
+  // Closed after a no: it is left on this computer only, so there is nothing to ask.
+  const leave = () => (first.closed() ? void leaveNow() : change("leave", leaveNow));
+  const leaveNow = async () => {
     const cur = g();
     if (!cur) return;
     setError("");
+    const onlyHere = first.closed();
     try {
       await api.leaveGroup(cur.uid_hex);
       setConfirmLeave(false);
-      props.done(cur.uid_hex);
+      props.done(onlyHere ? null : cur.uid_hex);
     } catch (err) {
       setError(errorText(err));
     }
@@ -168,6 +210,9 @@ export function GroupPage(props: {
           <p class="notice" role="status">
             {g()!.notice}
           </p>
+        </Show>
+        <Show when={!g()?.left}>
+          <FirstWritingCard first={first} />
         </Show>
         <Show
           when={!g()?.left}
@@ -216,7 +261,7 @@ export function GroupPage(props: {
                   value={title()}
                   onInput={(e) => {
                     setSaved("");
-                    setTitle(e.currentTarget.value);
+                    setTitle(e.currentTarget.value === g()?.title ? null : e.currentTarget.value);
                   }}
                   placeholder="For example: Family"
                 />
@@ -421,7 +466,7 @@ export function GroupPage(props: {
                     onClick={() => {
                       const cur = c();
                       setConfirm(null);
-                      void act(cur.run, cur.ok);
+                      act(cur.run, cur.ok);
                     }}
                   >
                     {c().yes}
@@ -454,14 +499,16 @@ export function GroupPage(props: {
             <section class="section">
               <h3>Leave</h3>
               <p class="muted">
-                {onlyAdmin()
-                  ? "You're the group's only admin. Make someone else an admin before you leave."
-                  : "The others get a new key without you. The messages stay on this computer."}
+                {first.closed()
+                  ? "The group goes from this computer only, and nobody is told. It comes back when a member brings it, or when you say yes after all."
+                  : onlyAdmin()
+                    ? "You're the group's only admin. Make someone else an admin before you leave."
+                    : "The others get a new key without you. The messages stay on this computer."}
               </p>
               <Show
                 when={confirmLeave()}
                 fallback={
-                  <button class="danger" disabled={onlyAdmin()} onClick={() => setConfirmLeave(true)}>
+                  <button class="danger" disabled={onlyAdmin() && !first.closed()} onClick={() => setConfirmLeave(true)}>
                     Leave group
                   </button>
                 }

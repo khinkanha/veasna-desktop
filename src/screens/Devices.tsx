@@ -178,7 +178,7 @@ export function since(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 }
 
-const KINDS = { android: "Android phone or tablet", ios: "iPhone or iPad", computer: "Computer", "": "Another device" };
+export const KINDS = { android: "Android phone or tablet", ios: "iPhone or iPad", computer: "Computer", "": "Another device" };
 
 export function nameOf(d: OwnDevice): string {
   return d.this ? "This computer" : d.name || KINDS[d.kind];

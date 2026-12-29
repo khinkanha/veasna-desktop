@@ -450,6 +450,31 @@ export interface WaitingDevice {
   asked: boolean;
 }
 
+/** An own device to ask about before something is sent in a group it gave (PROTOCOL §7.2.4). */
+export interface AskedDevice {
+  id: string;
+  /** What it calls itself; may be empty. */
+  name: string;
+  kind: OwnDevice["kind"];
+  /** When it was added to the account, or first heard of here. */
+  added_ms: number;
+  /** It was removed since. */
+  removed: boolean;
+  /** The person said no before. */
+  said_no: boolean;
+}
+
+/** Why nothing can be sent in a group yet. */
+export interface GroupQuestion {
+  devices: AskedDevice[];
+  /** They say different things about the group. */
+  disagree: boolean;
+  /** They changed a group that others brought. Else the group came from them. */
+  changed: boolean;
+  /** Something isn't shown until the answer: ask when the group is opened. */
+  waits: boolean;
+}
+
 /** The 4 emoji both devices show while linking, and their names for screen readers. */
 export interface LinkCheck {
   emoji: string[];
@@ -673,6 +698,10 @@ export const api = {
   approveDevicesForGroups: (ids: string[]) => invoke<void>("approve_devices_for_groups", { ids }),
   /** Don't ask about these again on this computer. They can still be approved. */
   devicesNotNow: (ids: string[]) => invoke<void>("devices_not_now", { ids }),
+  /** Asked before anything is sent in a group: null when nothing stands in the way. */
+  groupQuestion: (uidHex: string) => invoke<GroupQuestion | null>("group_question", { uidHex }),
+  /** The answer about a device from `groupQuestion`. No changes nothing else. */
+  answerGroupDevice: (id: string, yes: boolean) => invoke<void>("answer_group_device", { id, yes }),
   /** This computer's older group messages wait for a tap on another device. */
   groupsWait: () => invoke<boolean>("groups_wait"),
   /** The devices of the account still have to be looked through once, after the update. */
